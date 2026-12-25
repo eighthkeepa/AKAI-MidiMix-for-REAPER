@@ -467,11 +467,20 @@ function solo_restore(snap)
   end
 end
 
+-- Does the strip have a target for the current Rec row mode? In send mute
+-- mode a strip without a send on the page has none, and must not take part.
+function rec_has_target(tr)
+  if S.rec_mode == 2 then return send_index(tr) ~= nil end
+  return true
+end
+
 function bank_rec_toggle()
-  local any, all = false, true
-  each_strip(function(tr) any = true; if not rec_state(tr) then all = false end end)
-  if not any then return end
-  each_strip(function(tr) rec_set(tr, not all) end)
+  local strips = {}
+  each_strip(function(tr) if rec_has_target(tr) then strips[#strips + 1] = tr end end)
+  if #strips == 0 then return end
+  local all = true
+  for _, tr in ipairs(strips) do if not rec_state(tr) then all = false end end
+  for _, tr in ipairs(strips) do rec_set(tr, not all) end
 end
 
 function clear_all_solo()

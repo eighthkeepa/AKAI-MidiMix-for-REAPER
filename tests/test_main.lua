@@ -2405,5 +2405,88 @@ test("C/M3: изменённый маркер переживает A -> B -> A �
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- Send mute: групповое переключение только по полосам с посылом на странице
+---------------------------------------------------------------------------
+local function set_send_mode(st)
+  press(st, SOLO); st.run(0.1); press(st, SOLO); st.run(0.2)   -- двойное Solo: режим send
+end
+
+test("G/R1: Send mute: посыл 0 -> 1 -> 0", function()
+  local st = setup({ tracks = 4, before = function(s) s.add_send(s.tracks[1], s.tracks[4], 1) end })
+  set_send_mode(st)
+  press(st, REC[1]); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 1, "посыл не заглушён")
+  press(st, REC[1]); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 0, "посыл не включён обратно")
+  no_errors(st)
+end)
+
+test("G/R2: Send mute: смешанный банк выключается вторым нажатием", function()
+  local st = setup({ tracks = 4, before = function(s)
+    s.add_send(s.tracks[1], s.tracks[4], 1)
+    s.add_send(s.tracks[3], s.tracks[4], 1)
+    s.tracks[1].sends[1].B_MUTE = 1                 -- T1 уже глушён, T3 нет
+  end })
+  set_send_mode(st)
+  st.note_on(SOLO); st.run(0.06)
+  press(st, REC[1])
+  st.note_off(SOLO); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 1 and (st.tracks[3].sends[1].B_MUTE or 0) == 1,
+    "первое нажатие не заглушило оба посыла")
+  st.note_on(SOLO); st.run(0.06)
+  press(st, REC[1])
+  st.note_off(SOLO); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 0 and (st.tracks[3].sends[1].B_MUTE or 0) == 0,
+    "второе нажатие не включило оба посыла")
+  no_errors(st)
+end)
+
+test("G/R3: Send mute: страницы по трекам (Rec N + Send All)", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = 28, track_sends = true }", before = function(s)
+    s.add_send(s.tracks[1], s.tracks[4], 1); s.add_send(s.tracks[1], s.tracks[3], 1)
+    s.add_send(s.tracks[2], s.tracks[4], 1); s.add_send(s.tracks[2], s.tracks[3], 1)
+  end })
+  st.note_on(REC[2]); st.run(0.06)
+  press(st, SENDALL)                                -- у T2 выбран второй посыл
+  st.note_off(REC[2]); st.run(0.06)
+  set_send_mode(st)
+  st.note_on(SOLO); st.run(0.06)
+  press(st, REC[2])
+  st.note_off(SOLO); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 1, "первый посыл T1 не заглушён")
+  check((st.tracks[2].sends[2].B_MUTE or 0) == 1, "второй посыл T2 не заглушён")
+  check((st.tracks[1].sends[2].B_MUTE or 0) == 0, "второй посыл T1 тронут")
+  check((st.tracks[2].sends[1].B_MUTE or 0) == 0, "первый посыл T2 тронут")
+  no_errors(st)
+end)
+
+test("G/R4: Send mute: совпадение посылов по имени", function()
+  local st = setup({ tracks = 4, cfg = "return { sends_by_name = true }", before = function(s)
+    s.add_send(s.tracks[1], s.tracks[4], 1)
+    s.add_send(s.tracks[3], s.tracks[4], 1)
+  end })
+  set_send_mode(st)
+  st.note_on(SOLO); st.run(0.06)
+  press(st, REC[1])
+  st.note_off(SOLO); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 1 and (st.tracks[3].sends[1].B_MUTE or 0) == 1,
+    "послы по имени не заглушены")
+  st.note_on(SOLO); st.run(0.06)
+  press(st, REC[1])
+  st.note_off(SOLO); st.run(0.1)
+  check((st.tracks[1].sends[1].B_MUTE or 0) == 0 and (st.tracks[3].sends[1].B_MUTE or 0) == 0,
+    "послы по имени не включены")
+  no_errors(st)
+end)
+
+test("G/R5: Send mute: без послов ничего не меняется", function()
+  local st = setup({ tracks = 4 })
+  set_send_mode(st)
+  press(st, REC[1]); st.run(0.1)
+  check((st.tracks[1].I_RECARM or 0) == 0, "без послов сработал arm")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
