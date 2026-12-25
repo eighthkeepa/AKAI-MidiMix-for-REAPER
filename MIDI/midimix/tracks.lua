@@ -312,23 +312,71 @@ function cleanup_stale_spacers()
   end
 end
 
--- Another project tab became current. The marks left in the project we came
--- from (spacers, marker tracks, tints) cannot be reached from here: its tracks
--- are not in the current project. The track tags remove them when that project
--- becomes current again, or when the script is started there.
+-- Another project tab became current. The marks of the project we came from
+-- (spacers, marker tracks, tints) are cleaned right away, through the track
+-- references we still hold: the old tab is still open, its tracks are alive.
 function check_project_switch(now)
   if not R.EnumProjects then return end
   if R.EnumProjects(-1) == S.binds_proj then return end
+  local old = S.proj
+  S.proj = R.EnumProjects(-1)
+  leave_project(old)
   S.markers, S.tinted, S.sp_owned, S.tcache = {}, {}, {}, {}
   S.anchor_guid, S.sig = nil, ""
   S.learn_key = nil         -- an armed learn referred to the previous project
+  S.learn_snap = nil
+  S.pending_page_at = nil   -- a plain Send All tap must not fire in the new tab
+  S.last_tap = -100
+  S.solo_snap = nil
+  S.solo_tap_t = -100
+  S.tsend = {}              -- per-track send choices referred to the previous project
+  burst_reset()
   cleanup_stale_spacers()   -- tagged leftovers in the project that is current now
   load_binds()              -- also stores the new project in S.binds_proj
+  S.proj = S.binds_proj
   reset_picks()
   rebuild(now)
   S.sig_t = now             -- a new bank: the markers wait for it to settle
   S.sp_dirty = true
   dbg("project changed")
+end
+
+-- Is the project tab `p` still open? REAPER never answers nil in the middle
+-- of the list; the same pointer at two indexes means we cannot tell (nil).
+function project_open(p)
+  if not R.EnumProjects then return true end
+  local seen = {}
+  for i = 0, 511 do
+    local q = R.EnumProjects(i)
+    if q == nil then return seen[p] == true end
+    if seen[q] then return nil end
+    seen[q] = true
+  end
+  return seen[p] == true
+end
+
+-- Undo our marks in the project tab we are leaving. Spacers and colours are
+-- cleared through the stored track references, gated only by project_open:
+-- ValidatePtr2 with project 0 answers for the CURRENT tab, not for `old`.
+-- Markers keep the stricter per-project pointer check.
+function leave_project(old)
+  if old == nil then return end
+  if project_open(old) == false then
+    S.markers, S.tinted, S.sp_owned = {}, {}, {}   -- the tab is closed: drop references, no access
+    return
+  end
+  pcall(function()
+    for g in pairs(S.tinted) do restore_color(g, true) end
+    remove_marker("top", old)
+    remove_marker("bottom", old)
+    for _, tr in pairs(S.sp_owned) do
+      set_info(tr, "I_SPACER", 0)
+      if info(tr, "I_SPACER") == 0 then tag_set(tr, "midimix_spacer", "") end   -- write did not take: the tag cleans it later
+    end
+    R.SetExtState("MidiMixLua", "spacers", "", true)   -- cleaned properly: forget the saved GUID list
+    if R.MarkProjectDirty then pcall(R.MarkProjectDirty, old) end
+  end)
+  S.markers, S.tinted, S.sp_owned = {}, {}, {}
 end
 
 function update_spacers()
@@ -342,10 +390,9 @@ function update_spacers()
     if after then want[guid(after)] = after end
   end
   local changed = false
-  for g in pairs(S.sp_owned) do
+  for g, tr in pairs(S.sp_owned) do
     if not want[g] then
-      local tr = find_track(g)
-      if tr then set_info(tr, "I_SPACER", 0); tag_set(tr, "midimix_spacer", "") end
+      if valid(tr) then set_info(tr, "I_SPACER", 0); tag_set(tr, "midimix_spacer", "") end
       S.sp_owned[g] = nil
       changed = true
     end
@@ -362,7 +409,7 @@ function update_spacers()
           return
         end
       end
-      S.sp_owned[g] = true
+      S.sp_owned[g] = tr
       changed = true
     end
   end

@@ -16,12 +16,15 @@ function M.new(opts)
     nextguid = 0, projext = {}, projext_other = {}, project = "proj", commands = {},
     master = { guid = "{MASTER}", D_VOL = 1, sends = {} },   -- в REAPER мастер-трек есть всегда
     writes = {},                       -- журнал записей в REAPER (см. jw ниже)
-    projects = {},                     -- реестр проектов: { ptr = ..., tracks = ..., ext = ... }
+    projects = { { ptr = "proj", tracks = nil, ext = nil } },  -- реестр проектов; заполняется ниже
     closed_proj = {},                  -- ptr -> true для закрытых проектов
     violations = {},                   -- обращения к трекам закрытых проектов
   }
   local R = {}
   st.R = R
+  -- текущий проект "proj": его список треков и ext — живые ссылки на st.tracks / st.projext
+  st.projects[1].tracks = st.tracks
+  st.projects[1].ext = st.projext
 
   function st.add_track(name, props)
     st.nextguid = st.nextguid + 1

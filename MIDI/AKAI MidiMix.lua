@@ -167,6 +167,7 @@ local function loop()
 end
 
 load_binds()
+S.proj = S.binds_proj
 cleanup_stale_spacers()
 scan_devices(R.time_precise())
 if not S.device_ok then say("MidiMix not found. Plug it in and enable its input and output in Preferences > MIDI Devices.") end

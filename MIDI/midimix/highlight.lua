@@ -27,7 +27,8 @@ function valid(tr) return tr and (not R.ValidatePtr2 or R.ValidatePtr2(0, tr, "M
 function remove_marker(which, proj)
   local m = S.markers[which]
   S.markers[which] = nil
-  if m and valid(m.tr) and marker_deletable(m.tr, proj) then
+  -- marker_deletable validates the pointer against the right project (proj or current)
+  if m and marker_deletable(m.tr, proj) then
     R.DeleteTrack(m.tr)
     R.TrackList_AdjustWindows(false)
     S.sp_dirty = true
@@ -125,10 +126,10 @@ function update_markers(now)
 end
 
 -- tint the tracks of the bank; the original colour is kept in the track (P_EXT) and restored
-function restore_color(g)
+function restore_color(g, loose)
   local t = S.tinted[g]
   S.tinted[g] = nil
-  if not t or not valid(t.tr) then return end
+  if not t or (not loose and not valid(t.tr)) then return end
   if info(t.tr, "I_CUSTOMCOLOR") == t.set then set_info(t.tr, "I_CUSTOMCOLOR", t.orig) end  -- unless the user recoloured it meanwhile
   tag_set(t.tr, "midimix_origcolor", "")
   R.TrackList_AdjustWindows(false)

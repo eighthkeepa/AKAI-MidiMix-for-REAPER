@@ -1537,13 +1537,15 @@ test("смена вкладки проекта A -> B -> A: пробелы уш�
       return n
     end
     check(spacers(A) == 2, "в A два пробела (T1, T9)")
-    st.tracks = {}; st.project = "projB"                  -- вкладка проекта B
+    st.switch_project("projB")                            -- вкладка проекта B
     for i = 1, 10 do st.add_track("B" .. i) end
     st.run(0.1)
     check(spacers(st.tracks) == 2, "в B пробелы поставлены сразу")
     st.run(0.4)
-    check(spacers(A) == 2, "в ушедшем A пробелы остались с метками (убираются при возврате)")
-    st.tracks = A; st.project = "proj"                    -- назад в A
+    local tagsleft = false
+    for _, t in ipairs(A) do if tagged(t, "midimix_spacer") then tagsleft = true end end
+    check(spacers(A) == 0 and not tagsleft, "в ушедшем A пробелы убраны при уходе, меток нет")
+    st.switch_project("proj")                             -- назад в A
     st.run(0.5)
     check(spacers(A) == 2 and A[1].I_SPACER == 1 and A[9].I_SPACER == 1, "в A снова ровно два пробела: T1 и T9")
     st.exit()
@@ -1565,13 +1567,16 @@ test("смена вкладки проекта: маркер-треки не н�
   end
   check(#A == 12 and marks(A) == 2, "в A два маркер-трека")
   for round = 1, 2 do
-    st.tracks = {}; st.project = "projB"
+    st.switch_project("projB")
+    st.tracks = {}                                        -- B опустела, пока мы были в A
     for i = 1, 10 do st.add_track("B" .. i) end
-    st.run(0.5)                                           -- маркеры встают через 0,3 с после смены
+    st.run(0.1)
+    check(#A == 10 and marks(A) == 0, "при уходе из A его маркеры убраны сразу (круг " .. round .. ")")
+    st.run(0.4)                                           -- маркеры встают через 0,3 с после смены
     check(#st.tracks == 12 and marks(st.tracks) == 2, "в B ровно два маркера (круг " .. round .. ")")
-    st.tracks = A; st.project = "proj"
+    st.switch_project("proj")
     st.run(0.5)
-    check(#A == 12 and marks(A) == 2, "после возврата в A ровно два маркера, старые удалены по метке (круг " .. round .. ")")
+    check(#A == 12 and marks(A) == 2, "после возврата в A ровно два маркера, старые удалены (круг " .. round .. ")")
   end
   st.exit()
   check(#A == 10 and marks(A) == 0, "после выхода в A десять треков и ни одного маркера")
@@ -1585,12 +1590,13 @@ test("смена вкладки проекта: режим color, после в�
   end })
   local A = st.tracks
   check(A[1].I_CUSTOMCOLOR ~= orig and A[2].I_CUSTOMCOLOR ~= 0, "банк в A подкрашен")
-  st.tracks = {}; st.project = "projB"
+  st.switch_project("projB")
   for i = 1, 10 do st.add_track("B" .. i) end
   st.run(0.5)
   check(st.tracks[1].I_CUSTOMCOLOR ~= 0, "банк в B подкрашен")
-  check(A[1].I_CUSTOMCOLOR ~= orig, "в ушедшем A подкраска осталась с меткой (снимается при возврате)")
-  st.tracks = A; st.project = "proj"
+  check(A[1].I_CUSTOMCOLOR == orig and not tagged(A[1], "midimix_origcolor"),
+    "в ушедшем A исходный цвет возвращён при уходе, метки нет")
+  st.switch_project("proj")
   st.run(0.5)
   check(A[1].I_CUSTOMCOLOR ~= orig, "после возврата A снова подкрашен")
   check(tagged(A[1], "midimix_origcolor") and A[1].strs["P_EXT:midimix_origcolor"] == tostring(orig), "метка помнит исходный цвет, а не подкраску")
@@ -2238,6 +2244,164 @@ test("E/L7: пауза и привязки переживают потерю в�
     if st.out[i][2] == BL then resent = true end
   end
   check(resent, "диоды не пересланы после возврата")
+  no_errors(st)
+end)
+
+---------------------------------------------------------------------------
+-- Смена вкладок проекта: уборка в ушедшей вкладке через живые ссылки
+---------------------------------------------------------------------------
+test("F/T1: смена проекта A -> B и выход чистит A во всех режимах", function()
+  for _, hl in ipairs({ "spacers", "markers", "color", "none" }) do
+    local orig = 0x1000000 | 200 | (100 << 8) | (50 << 16)
+    local st = setup({ tracks = 10, validate_ptr = true, cfg = 'return { highlight = "' .. hl .. '" }',
+      before = function(s) s.tracks[1].I_CUSTOMCOLOR = orig end })
+    local A = st.tracks
+    st.switch_project("projB")
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.8)
+    if hl == "markers" then
+      local n = 0
+      for _, t in ipairs(st.tracks) do if t.name:find("^MidiMix") then n = n + 1 end end
+      check(n == 2, hl .. ": в B два маркера (" .. n .. ")")
+    elseif hl == "spacers" then
+      check(st.tracks[1].I_SPACER == 1, hl .. ": в B пробелы")
+    elseif hl == "color" then
+      check(st.tracks[1].I_CUSTOMCOLOR ~= orig, hl .. ": в B подкрашен")
+    end
+    local dirty = false
+    for i, t in ipairs(A) do
+      if tagged(t, "midimix_spacer") or tagged(t, "midimix_origcolor") or tagged(t, "midimix_marker") then dirty = true end
+      if t.name:find("^MidiMix") then dirty = true end
+      if t.I_SPACER ~= 0 then dirty = true end
+      local expected = (i == 1) and orig or 0          -- исходные цвета: только у T1 был свой
+      if hl == "color" and (t.I_CUSTOMCOLOR or 0) ~= expected then dirty = true end
+    end
+    check(not dirty, hl .. ": в A остались следы")
+    check(#st.violations == 0, hl .. ": обращения к трекам закрытого проекта")
+    check(#A == 10, hl .. ": в A чужие треки")
+    st.terminate()
+    check(#st.violations == 0, hl .. ": после выхода обращения")
+    no_errors(st)
+  end
+end)
+
+test("F/T2: A -> B -> A: маркеры обеих вкладок не накапливаются", function()
+  local st = setup({ tracks = 10, validate_ptr = true, cfg = "return { highlight = 'markers' }" })
+  local A = st.tracks
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.8)
+  local bm = 0
+  for _, t in ipairs(st.tracks) do if t.name:find("^MidiMix") then bm = bm + 1 end end
+  check(bm == 2, "в B два маркера")
+  st.switch_project("proj")
+  st.run(0.8)
+  local m = 0
+  for _, t in ipairs(A) do if t.name:find("^MidiMix") then m = m + 1 end end
+  check(#A == 12 and m == 2, "в A снова 12 треков и два маркера")
+  check(#st.find_project("projB").tracks == 10, "из B маркеры убраны при уходе")
+  st.exit()
+  check(#A == 10, "после выхода маркеров в A нет")
+  no_errors(st)
+end)
+
+test("F/T3: закрытый проект не трогается", function()
+  -- сценарий 1: A закрыт, пока мы в B
+  local st = setup({ tracks = 10, validate_ptr = true })
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.5)
+  st.close_project("proj")
+  st.run(0.5)
+  st.terminate()
+  check(#st.violations == 0, "обращения к трекам закрытого A")
+  no_errors(st)
+  -- сценарий 2: A закрыт и в тот же момент сменён на B
+  local st2 = setup({ tracks = 10, validate_ptr = true })
+  st2.close_project("proj")
+  st2.switch_project("projB")
+  for i = 1, 10 do st2.add_track("B" .. i) end
+  st2.run(0.8)
+  check(#st2.violations == 0, "обращения к закрытому A при смене вкладки")
+  no_errors(st2)
+end)
+
+test("F/T4: clone_project: те же GUID, метки не переезжают на копию", function()
+  local st = setup({ tracks = 10, validate_ptr = true })
+  local A = st.tracks
+  st.clone_project("proj", "projC")
+  local C = st.find_project("projC").tracks
+  check(C[1].guid == A[1].guid and C[9].guid == A[9].guid, "GUID-ы не совпадают")
+  C[1].strs = {}                        -- на копии наших меток нет
+  C[1].I_SPACER = 1                     -- пробел, поставленный пользователем на копии
+  st.switch_project("projC")
+  st.run(0.8)
+  check(C[1].I_SPACER == 1, "пробел пользователя на копии не тронут")
+  check(not tagged(C[1], "midimix_spacer"), "на пробеле копии появилась метка")
+  check(A[1].I_SPACER == 0 and A[9].I_SPACER == 0, "в A наши пробелы не убраны при уходе")
+  st.terminate()
+  check(#st.violations == 0, "обращения к закрытым проектам")
+  no_errors(st)
+end)
+
+test("F/T5: отложенный тап и открытая пачка не срабатывают в новой вкладке", function()
+  local st = setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = nil, double_tap_s = 1 }" })
+  st.run(0.63)
+  send_dump(st); st.run(0.03)           -- тап: pending через 1 с
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(1.5)                           -- горизонт pending проходит
+  press(st, MUTE[1]); st.run(0.1)
+  check(st.tracks[1].B_MUTE == 1, "pending сработал в новой вкладке (режим переключился)")
+  -- открытый «hold» пачки сброшен при смене вкладки
+  local st2 = setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = nil }" })
+  st2.cc(BOT[1], 70); st2.run(0.06)
+  st2.cc(BOT[1], 50); st2.cc(FADER[1], 80); st2.cc(FADER[2], 80); st2.cc(FADER[3], 80)
+  st2.run(0.03)                         -- неоднозначное начало: hold
+  st2.switch_project("projB")
+  for i = 1, 10 do st2.add_track("B" .. i) end
+  st2.run(0.5)
+  check(st2.tracks[1].D_PAN == 0, "буфер пачки применился в новой вкладке")
+  no_errors(st2)
+end)
+
+test("F/T6: смена вкладки во время Learn: привязка никуда не пишется", function()
+  local st = setup({ gui = true, tracks = 4, validate_ptr = true, cfg = "return { send_all_note = 28 }", before = function(s)
+    s.tracks[2].fxlist = { { guid = "{FX1}", name = "Dexed", params = { { name = "Cutoff", val = 0.2 } } } }
+  end })
+  press(st, SENDALL); st.run(0.9)       -- режим инструмент
+  st.gui_set = { ["Learn mode (turn a knob, then touch a parameter)##learn"] = true }
+  st.run(0.1); st.gui_set = nil; st.run(0.1)
+  st.cc(TOP[1], 10); st.run(0.05); st.cc(TOP[1], 12); st.run(0.1)   -- learn взведён
+  st.switch_project("projB")
+  for i = 1, 4 do st.add_track("B" .. i) end
+  st.run(0.4)
+  st.touched = { 2, 0, 1 }; st.run(0.4)
+  check(st.projext["MidiMixLua/bind_top1"] == nil, "привязка записана в A")
+  check(st.find_project("projB").ext["MidiMixLua/bind_top1"] == nil, "привязка записана в B")
+  no_errors(st)
+end)
+
+test("C/M3: изменённый маркер переживает A -> B -> A и выход", function()
+  local st = setup({ tracks = 12, spacer_works = true, validate_ptr = true, cfg = "return { highlight = 'markers' }" })
+  local A = st.tracks
+  local mk = A[1]
+  mk.items = 1                          -- пользователь положил материал в верхний маркер
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.8)
+  local left = 0
+  for _, t in ipairs(A) do if t.name:find("^MidiMix") then left = left + 1 end end
+  check(left == 1, "в A осталось " .. left .. " маркер-треков (ожидался изменённый)")
+  st.switch_project("proj")
+  st.run(1.0)
+  st.exit()
+  local kept = false
+  for _, t in ipairs(A) do if t == mk then kept = true end end
+  check(kept, "изменённый маркер удалён")
+  local pristine = 0
+  for _, t in ipairs(A) do if t.name:find("^MidiMix") and t ~= mk then pristine = pristine + 1 end end
+  check(pristine == 0, "нетронутые маркеры остались после выхода")
   no_errors(st)
 end)
 
