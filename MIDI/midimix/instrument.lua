@@ -42,18 +42,30 @@ function clear_bind(bk)
   S.picked["fx" .. bk] = nil
 end
 
+-- Does FX index `fx` on `tr` still hold the plugin the binding `b` points at?
+-- Never by name or position: only the GUID (and the parameter range) count.
+function fx_is(tr, fx, b)
+  if fx >= R.TrackFX_GetCount(tr) then return false end
+  if R.TrackFX_GetFXGUID(tr, fx) ~= b.fguid then return false end
+  if R.TrackFX_GetNumParams and b.param >= R.TrackFX_GetNumParams(tr, fx) then return false end
+  return true
+end
+
 -- the live target of a binding: { tr, fx, param, labels } or nil (cached for one second)
 function resolve_bind(bk, now)
   local b = S.binds[bk]
   if not b then return nil end
   now = now or R.time_precise()
   local r = S.bind_res[bk]
-  if r and now - r.at < 1 and (not r.tr or tr_ok(r.tr)) then return r.tr and r or nil end
+  if r and now - r.at < 1 and (not r.tr or (tr_ok(r.tr) and fx_is(r.tr, r.fx, b))) then return r.tr and r or nil end
   r = { at = now }
   local tr = (b.tguid == "master") and R.GetMasterTrack(0) or find_track(b.tguid)
   if tr then
     for k = 0, R.TrackFX_GetCount(tr) - 1 do
       if R.TrackFX_GetFXGUID(tr, k) == b.fguid then r.fx = k; break end
+    end
+    if r.fx and R.TrackFX_GetNumParams and b.param >= R.TrackFX_GetNumParams(tr, r.fx) then
+      r.fx = nil               -- parameter out of range: the plugin was replaced
     end
     if r.fx then
       r.tr, r.param = tr, b.param
@@ -64,6 +76,7 @@ function resolve_bind(bk, now)
     end
   end
   S.bind_res[bk] = r
+  if not r.tr then S.picked["fx" .. bk] = nil end   -- target gone: pickup is reset, binding stays
   return r.tr and r or nil
 end
 

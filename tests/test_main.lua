@@ -2013,5 +2013,108 @@ test("C/M5: после изменения верхнего маркера и с�
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- Смена цепочки FX: привязка живёт по GUID, а не по позиции
+---------------------------------------------------------------------------
+local function fx_setup(extra)
+  return setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s)
+    s.tracks[2].fxlist = {
+      { guid = "{FX1}", name = "Dexed", params = { { name = "p1", val = 0.5 } } },
+      { guid = "{FX2}", name = "ReaVerb", params = { { name = "p1", val = 0.5 } } },
+    }
+    s.projext["MidiMixLua/bind_top1"] = s.tracks[2].guid .. "|{FX1}|0"
+    if extra then extra(s) end
+  end })
+end
+local function fxw(s, tr)
+  local n = 0
+  for _, w in ipairs(s.writes) do
+    if w.fn == "TrackFX_SetParamNormalized" and (tr == nil or w.tr == tr) then n = n + 1 end
+  end
+  return n
+end
+
+test("D/F1: перестановка FX — ручка пишет исходный плагин, Mute открывает его окно", function()
+  local st = fx_setup()
+  b_dump_tick(st); st.run(0.9)                     -- режим инструмент
+  st.cc(TOP[1], 64); st.run(0.06)                  -- подхват
+  local fx = st.tracks[2].fxlist
+  fx[1], fx[2] = fx[2], fx[1]                      -- {FX2} теперь первая
+  st.cc(TOP[1], 40); st.run(0.24)                  -- пересечение: подхват у {FX1} (теперь второй)
+  check(fx[1].params[1].val == 0.5, "чужой плагин ({FX2}) изменён: " .. tostring(fx[1].params[1].val))
+  check(math.abs(fx[2].params[1].val - 40 / 127) < 1e-6, "исходный плагин не управляется")
+  press(st, MUTE[1]); st.run(0.1)
+  check(fx[2].window == true, "Mute открыл окно не того плагина")
+  check(not fx[1].window, "окно чужого плагина тронуто")
+  no_errors(st)
+end)
+
+test("D/F2: вставка/удаление/подмена FX: молчание, привязка цела, подхват сброшен", function()
+  local st = fx_setup()
+  b_dump_tick(st); st.run(0.9)
+  st.cc(TOP[1], 64); st.run(0.06)
+  local fx = st.tracks[2].fxlist
+  local w0 = fxw(st)
+  table.insert(fx, 1, { guid = "{FX0}", name = "New", params = { { name = "p1", val = 0.5 } } })
+  st.cc(TOP[1], 64); st.run(0.24)
+  check(fx[1].params[1].val == 0.5, "вставленный перед FX плагин изменён")
+  check(math.abs(fx[2].params[1].val - 64 / 127) < 1e-6, "после вставки исходный не управляется")
+  check(fxw(st) > w0, "записей нет")
+  -- удаление целевого плагина: молчание, привязка в проекте цела
+  local w1 = fxw(st)
+  local saved = table.remove(fx, 2)                -- {FX1} удалён
+  st.cc(TOP[1], 100); st.run(0.24)
+  check(fxw(st) == w1, "после удаления ручка писала параметр")
+  check(st.projext["MidiMixLua/bind_top1"] ~= nil and st.projext["MidiMixLua/bind_top1"]:find("{FX1}", 1, true),
+    "привязка стёрта из проекта")
+  -- подмена GUID: тоже молчание
+  fx[1].guid = "{FX9}"
+  st.cc(TOP[1], 40); st.run(0.24)
+  check(fxw(st) == w1, "после подмены GUID ручка писала параметр")
+  -- восстановление: нужен новый подхват (перепоиск — после истечения кэша на 1 с)
+  table.insert(fx, 1, saved)
+  st.run(1.2)
+  st.cc(TOP[1], 20); st.run(0.24)
+  check(fxw(st) == w1, "после восстановления далеко: параметр не должен прыгать")
+  st.cc(TOP[1], 64); st.run(0.24)
+  check(math.abs(fx[1].params[1].val - 64 / 127) < 1e-3, "после восстановления подхват не сработал")
+  no_errors(st)
+end)
+
+test("D/F3: то же на мастере", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s)
+    s.master.fxlist = {
+      { guid = "{M1}", name = "MasterFX", params = { { name = "p1", val = 0.5 } } },
+      { guid = "{M2}", name = "Limiter", params = { { name = "p1", val = 0.5 } } },
+    }
+    s.projext["MidiMixLua/bind_bot1"] = "master|{M1}|0"
+  end })
+  b_dump_tick(st); st.run(0.9)
+  check(st.projext["MidiMixLua/bind_bot1"] == "master|{M1}|0", "привязка мастера")
+  st.cc(BOT[1], 64); st.run(0.06)
+  local fx = st.master.fxlist
+  fx[1], fx[2] = fx[2], fx[1]
+  st.cc(BOT[1], 40); st.run(0.24)
+  check(fx[1].params[1].val == 0.5, "чужой мастер-FX изменён")
+  check(math.abs(fx[2].params[1].val - 40 / 127) < 1e-6, "исходный мастер-FX не управляется")
+  press(st, MUTE[1]); st.run(0.1)
+  check(fx[2].window == true and not fx[1].window, "Mute открыл окно мастер-FX")
+  no_errors(st)
+end)
+
+test("D/F4: параметр вне диапазона плагина — молчание, привязка цела", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s)
+    s.tracks[2].fxlist = { { guid = "{FX1}", name = "Dexed", params = { { name = "p1", val = 0.5 }, { name = "p2", val = 0.5 } } } }
+    s.projext["MidiMixLua/bind_top1"] = s.tracks[2].guid .. "|{FX1}|5"
+  end })
+  b_dump_tick(st); st.run(0.9)
+  st.cc(TOP[1], 100); st.run(0.24); st.cc(TOP[1], 40); st.run(0.24)
+  check(fxw(st) == 0, "ручка писала несуществующий параметр")
+  check(st.projext["MidiMixLua/bind_top1"] ~= nil, "привязка стёрта")
+  check(st.tracks[2].fxlist[1].params[1].val == 0.5 and st.tracks[2].fxlist[1].params[2].val == 0.5,
+    "параметры изменились")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
