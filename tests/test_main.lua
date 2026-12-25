@@ -1898,5 +1898,120 @@ test("Send All дамп при зажатом Rec N: посыл только э�
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- Маркер-треки: удаляем только свои нетронутые
+---------------------------------------------------------------------------
+local function marks_named(s)
+  local n = 0
+  for _, t in ipairs(s.tracks) do if t.name:find("^MidiMix") then n = n + 1 end end
+  return n
+end
+local function marker_tracks(s)
+  local r = {}
+  for _, t in ipairs(s.tracks) do if tagged(t, "midimix_marker") then r[#r + 1] = t end end
+  return r
+end
+
+test("C/M1: изменённый маркер не удаляется при выходе, смене банка и на паузе", function()
+  -- выход
+  local st = setup({ tracks = 20, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+  local mk = st.tracks[1]
+  check(tagged(mk, "midimix_marker") and mk.name:find("^MidiMix"), "маркер создан")
+  mk.items = 1
+  st.exit()
+  local kept = false
+  for _, t in ipairs(st.tracks) do if t == mk then kept = true end end
+  check(kept, "изменённый маркер удалён при выходе")
+  -- смена банка
+  local st2 = setup({ tracks = 20, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+  local mk2 = st2.tracks[1]
+  mk2.items = 1
+  press(st2, BR)
+  st2.run(1.2)
+  kept = false
+  for _, t in ipairs(st2.tracks) do if t == mk2 then kept = true end end
+  check(kept, "изменённый маркер удалён при смене банка")
+  check(marks_named(st2) == 3, "новые маркеры встали вокруг нового банка (" .. marks_named(st2) .. ")")
+  -- пауза
+  local st3 = setup({ tracks = 20, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+  local mk3 = st3.tracks[1]
+  mk3.items = 1
+  send_dump(st3); st3.run(0.2); send_dump(st3); st3.run(0.8)   -- двойное нажатие: пауза
+  kept = false
+  for _, t in ipairs(st3.tracks) do if t == mk3 then kept = true end end
+  check(kept, "изменённый маркер удалён на паузе")
+  no_errors(st3)
+end)
+
+test("C/M2: тронутый маркер любого вида остаётся при старте, нетронутый удаляется", function()
+  local mutations = {
+    { "items", function(s, t) t.items = 1 end },
+    { "fxlist", function(s, t) t.fxlist = { { guid = "{X}", name = "Fx", params = { { name = "p", val = 0 } } } } end },
+    { "recfx", function(s, t) t.recfx = 1 end },
+    { "sends", function(s, t) t.sends = { { dest = s.tracks[2], D_VOL = 1 } } end },
+    { "recvs", function(s, t) t.recvs = { {} } end },
+    { "hwouts", function(s, t) t.hwouts = { {} } end },
+    { "envs", function(s, t) t.envs = { {} } end },
+    { "name", function(s, t) t.name = "User track" end },
+    { "folder", function(s, t) t.I_FOLDERDEPTH = 1 end },
+  }
+  for _, m in ipairs(mutations) do
+    local mod, old
+    local st = setup({ tracks = 4, spacer_works = true, before = function(s)
+      -- два «остатка прошлого запуска»: тронутый и нетронутый, старый формат (без GUID)
+      mod = s.add_track("MidiMix \u{25BC}"); mod.strs = { ["P_EXT:midimix_marker"] = "1" }
+      old = s.add_track("MidiMix \u{25B2}"); old.strs = { ["P_EXT:midimix_marker"] = "1" }
+      m[2](s, mod)
+    end })
+    local kept, gone = false, true
+    for _, t in ipairs(st.tracks) do
+      if t == mod then kept = true end
+      if t == old then gone = false end
+    end
+    check(kept, m[1] .. ": тронутый маркер удалён при старте")
+    check(gone, m[1] .. ": нетронутый маркер остался при старте")
+    no_errors(st)
+  end
+end)
+
+test("C/M4: копия маркера с чужим GUID остаётся, оригинал удаляется; старый формат", function()
+  local dup, orig, oldfmt_pristine, oldfmt_mod
+  local st = setup({ tracks = 4, spacer_works = true, before = function(s)
+    dup = s.add_track("MidiMix \u{25BC}")
+    dup.strs = { ["P_EXT:midimix_marker"] = "1", ["P_EXT:midimix_marker_guid"] = "{OTHER}" }
+    orig = s.add_track("MidiMix \u{25B2}")
+    orig.strs = { ["P_EXT:midimix_marker"] = "1", ["P_EXT:midimix_marker_guid"] = orig.guid }
+    oldfmt_pristine = s.add_track("MidiMix \u{25BC}")
+    oldfmt_pristine.strs = { ["P_EXT:midimix_marker"] = "1" }
+    oldfmt_mod = s.add_track("MidiMix \u{25B2}")
+    oldfmt_mod.strs = { ["P_EXT:midimix_marker"] = "1" }
+    oldfmt_mod.items = 1
+  end })
+  local function present(t)
+    for _, x in ipairs(st.tracks) do if x == t then return true end end
+    return false
+  end
+  check(present(dup), "копия с чужим GUID удалена при старте")
+  check(not present(orig), "нетронутый оригинал остался при старте")
+  check(not present(oldfmt_pristine), "нетронутый маркер старого формата остался")
+  check(present(oldfmt_mod), "тронутый маркер старого формата удалён")
+  st.exit()
+  check(present(dup) and present(oldfmt_mod), "после выхода копии на месте")
+  check(not present(orig) and not present(oldfmt_pristine), "после выхода удалённых нет")
+  no_errors(st)
+end)
+
+test("C/M5: после изменения верхнего маркера и смены банка их ровно три и не растёт", function()
+  local st = setup({ tracks = 20, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+  local mk = st.tracks[1]
+  mk.items = 1
+  press(st, BR)
+  st.run(1.5)
+  check(marks_named(st) == 3, "маркеров " .. marks_named(st) .. " (ожидалось 3)")
+  st.run(1.5)
+  check(marks_named(st) == 3, "маркеры растут: " .. marks_named(st))
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails

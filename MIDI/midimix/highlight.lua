@@ -24,14 +24,39 @@ end
 
 function valid(tr) return tr and (not R.ValidatePtr2 or R.ValidatePtr2(0, tr, "MediaTrack*")) end
 
-function remove_marker(which)
+function remove_marker(which, proj)
   local m = S.markers[which]
   S.markers[which] = nil
-  if m and valid(m.tr) then
+  if m and valid(m.tr) and marker_deletable(m.tr, proj) then
     R.DeleteTrack(m.tr)
     R.TrackList_AdjustWindows(false)
     S.sp_dirty = true
   end
+end
+
+-- May we delete this marker track? Only our own pristine empty ones: anything
+-- the user has put on it (items, FX, sends, ...) or changed makes it theirs.
+function marker_deletable(tr, proj)
+  if R.ValidatePtr2 and not R.ValidatePtr2(proj or 0, tr, "MediaTrack*") then return false end
+  if not tag_get(tr, "midimix_marker") then return false end
+  local g = tag_get(tr, "midimix_marker_guid")
+  if g and g ~= guid(tr) then return false end     -- an inherited label on a copy
+  local _, name = R.GetTrackName(tr, "")
+  if name ~= "MidiMix \u{25BC}" and name ~= "MidiMix \u{25B2}" then return false end
+  local counts = {
+    safe(R.CountTrackMediaItems, tr),
+    safe(R.TrackFX_GetCount, tr),
+    safe(R.TrackFX_GetRecCount, tr),               -- input FX
+    safe(R.GetTrackNumSends, tr, 0),
+    safe(R.GetTrackNumSends, tr, -1),
+    safe(R.GetTrackNumSends, tr, 1),
+    safe(R.CountTrackEnvelopes, tr),
+  }
+  for _, v in ipairs(counts) do
+    if not v or v ~= 0 then return false end       -- a safe() failure counts as "not ours"
+  end
+  if info(tr, "I_FOLDERDEPTH") ~= 0 then return false end
+  return true
 end
 
 function make_marker(which, idx, label)
@@ -55,6 +80,7 @@ function make_marker(which, idx, label)
   R.GetSetMediaTrackInfo_String(tr, "P_TCP_LAYOUT", tcp, true)
   R.GetSetMediaTrackInfo_String(tr, "P_MCP_LAYOUT", mcp, true)
   tag_set(tr, "midimix_marker", "1")
+  tag_set(tr, "midimix_marker_guid", guid(tr))
   return tr
 end
 
