@@ -473,14 +473,28 @@ function set_toolbar()
   end
 end
 
-function toggle_enabled(why)
-  dbg("toggle_enabled:", why or "?", "->", not S.enabled)
-  S.enabled = not S.enabled
+-- All held buttons and one-shot state are forgotten: after the input came
+-- back we cannot know whether the buttons are still physically held, so no
+-- release action is simulated either.
+function reset_holds()
   S.solo_held, S.solo_used = false, false
+  S.solo_snap = nil
+  S.solo_tap_t = -100
   S.rec_held, S.rec_used, S.rec_tr = nil, false, nil
   S.bank_down = { [-1] = false, [1] = false }
   S.bank_used = { [-1] = false, [1] = false }
+  S.bank_t = { [-1] = -100, [1] = -100 }
+  S.sa_down, S.sa_trig, S.sa_t = false, false, -100
+  S.master_touched = false
+  S.pending_page_at = nil
+  S.last_tap = -100
   reset_picks()
+end
+
+function toggle_enabled(why)
+  dbg("toggle_enabled:", why or "?", "->", not S.enabled)
+  S.enabled = not S.enabled
+  reset_holds()
   S.sp_dirty = true
   set_toolbar()
   dbg(S.enabled and "enabled" or "disabled (controller detached from tracks)")

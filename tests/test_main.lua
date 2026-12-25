@@ -2116,5 +2116,130 @@ test("D/F4: параметр вне диапазона плагина — мол
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- Потеря входа: всё зажатое забывается, старый буфер MIDI пропускается
+---------------------------------------------------------------------------
+local function unplug(st)
+  st.in_names, st.out_names = { "Other" }, { "Other" }
+  st.run(1.3)
+end
+local function replug(st)
+  st.in_names = { "Other", "MIDI Mix" }
+  st.out_names = { "Other", "MIDI Mix" }
+  st.run(1.3)
+end
+
+test("E/L1: Bank Right держали при потере входа: Mute управляет треком, не мастером", function()
+  local st = setup({ tracks = 12 })
+  st.note_on(BR); st.run(0.1)
+  unplug(st); replug(st)
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "трек 1 не заглушён")
+  check((st.master.B_MUTE or 0) == 0, "мастер заглушён")
+  no_errors(st)
+end)
+
+test("E/L2: Solo и Rec, зажатые при потере, не действуют после возврата", function()
+  local st = setup({ tracks = 12 })
+  st.note_on(SOLO); st.run(0.1)
+  unplug(st); replug(st)
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "Mute не заглушил трек (сработал как solo-shift)")
+  check(st.tracks[1].I_SOLO == 0, "соло включилось после возврата")
+  -- Rec held: Send All тап переключает режим, посыл не трогает
+  local st2 = setup({ tracks = 12, cfg = "return { send_all_note = 28, track_sends = true }", before = function(s)
+    s.add_send(s.tracks[2], s.tracks[9], 1); s.add_send(s.tracks[2], s.tracks[10], 1)
+  end })
+  st2.note_on(REC[2]); st2.run(0.1)
+  unplug(st2); replug(st2)
+  press(st2, SENDALL); st2.run(0.5)                 -- тап: режим «инструмент»
+  check(st2.tracks[2].I_RECARM == 0, "Rec сработал при отпускании")
+  press(st2, MUTE[1]); st2.run(0.1)
+  check(st2.tracks[1].B_MUTE == 0, "режим не переключился на инструмент")
+  check(st2.tracks[2].sends[2].D_VOL == 1, "посыл переключился (Rec сработал как модификатор)")
+  no_errors(st2)
+end)
+
+test("E/L3: незавершённые состояния на момент потери не применяются после возврата", function()
+  -- отложенный тап Send All отменён (double_tap_s = 1: сброс успевает до тапа)
+  local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil, double_tap_s = 1 }" })
+  st2.run(0.6); st2.run(0.03)                       -- сразу после скана устройств
+  send_dump(st2); st2.run(0.03)                     -- тап: pending через 1 с
+  st2.in_names, st2.out_names = { "Other" }, { "Other" }
+  st2.run(1.0)                                      -- скан: сброс состояния раньше pending
+  st2.run(0.05)
+  replug(st2)
+  st2.run(1.2)
+  press(st2, MUTE[1]); st2.run(0.1)
+  check(st2.tracks[1].B_MUTE == 1, "режим переключился после возврата (pending не отменён)")
+  -- solo_snap забыт: двойное нажатие Solo не восстанавливает, а снова переключает банк
+  local st3 = setup({ tracks = 12, before = function(s) s.tracks[2].I_SOLO = 2 end })
+  press(st3, SOLO)                                  -- первое нажатие: снимок + соло банка
+  check(st3.tracks[1].I_SOLO ~= 0, "соло банка не встало")
+  unplug(st3); replug(st3)
+  press(st3, SOLO); st3.run(0.1); press(st3, SOLO); st3.run(0.2)
+  check(st3.tracks[1].I_SOLO ~= 0, "соло банка не переключилось (снимок пережил потерю)")
+  no_errors(st3)
+end)
+
+test("E/L4: устройство с ok=false теряется и возвращается на том же индексе", function()
+  local st = setup()
+  st.in_names[2] = { name = "MIDI Mix", ok = false }
+  st.run(1.3)
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 0, "устройство с ok=false работает")
+  st.in_names[2] = { name = "MIDI Mix", ok = true }
+  st.run(1.3)
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "устройство не нашлось после возврата")
+  no_errors(st)
+end)
+
+test("E/L5: потеря только выхода ничего не сбрасывает", function()
+  local st = setup({ tracks = 12 })
+  st.note_on(BR); st.run(0.1)
+  st.out_names = { "Other" }
+  st.run(1.3)
+  st.note_on(MUTE[3]); st.run(0.06); st.note_off(MUTE[3]); st.run(0.06)
+  check((st.master.B_MUTE or 0) == 1, "мастер не заглушён (Bank Right сбросился при потере выхода)")
+  check((st.tracks[3].B_MUTE or 0) == 0, "трек 3 заглушён")
+  st.out_names = { "Other", "MIDI Mix" }
+  st.run(1.3)
+  no_errors(st)
+end)
+
+test("E/L6: события, пришедшие во время потери, не применяются после возврата", function()
+  local st = setup({ tracks = 12 })
+  local before = st.tracks[1].D_VOL
+  unplug(st)
+  st.cc(FADER[1], 40); st.cc(FADER[1], 20)          -- крутили при выключенном входе
+  replug(st)
+  st.run(0.3)
+  check(near(st.tracks[1].D_VOL, before), "старые события применились после возврата")
+  -- новое событие после возврата работает как обычно (нужен подхват)
+  st.cc(FADER[1], 100); st.run(0.1); st.cc(FADER[1], 40); st.run(0.1)
+  check(st.tracks[1].D_VOL < before, "после возврата фейдер не работает")
+  no_errors(st)
+end)
+
+test("E/L7: пауза и привязки переживают потерю входа, диоды пересылаются", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                      -- инструмент
+  send_dump(st); st.run(0.2); send_dump(st); st.run(0.8)   -- двойное: пауза
+  check(st.toggles[1234] == 0, "пауза не встала")
+  local from = #st.out
+  unplug(st); replug(st)
+  st.run(0.5)
+  check(st.toggles[1234] == 0, "пауза слетела после потери входа")
+  local n, starts = bind_stats(st)
+  check(n == 24, "привязки пропали: " .. n .. "/24")
+  local resent = false
+  for i = from + 1, #st.out do
+    if st.out[i][2] == BL then resent = true end
+  end
+  check(resent, "диоды не пересланы после возврата")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
