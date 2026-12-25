@@ -34,7 +34,7 @@
     * Mute and Rec arm for every track
     * Solo (hold) + Mute N = solo that track; Solo tap = solo the whole bank
     * Solo + Rec = rec arm the whole bank; Solo + Bank = shift the bank by 1 track
-    * both Bank buttons together = switch the whole bank to stereo pan
+    * both Bank buttons together = play/stop in Instrument mode; in Mixer mode = stereo pan for the bank, only if allow_panmode_change is on
     * Send All tap = Mixer/Instrument mode; Send All double tap = controller on/off (a hold works only if send_all_note is set)
     * soft takeover (pickup) for knobs and faders
     * LEDs and a window (needs ReaImGui; without it everything works, just no window)

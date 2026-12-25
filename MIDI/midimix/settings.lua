@@ -67,7 +67,7 @@ CFG = {
   --   tap = Mixer/Instrument mode, double tap = controller on/off; a hold is not detected.
   send_all_note = nil,
   burst_min = 20,              -- how many different CCs within burst_window count as a dump
-  burst_window = 0.15,
+  burst_window = 0.15,         -- a tick with 3+ different CCs that is not a dump yet is held up to this long and then applied as normal movement
   double_tap_s = 0.5,
 
   -- Factory MidiMix layout (channel 1). Verify with the probe script.
