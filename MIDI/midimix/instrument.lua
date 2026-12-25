@@ -149,9 +149,3 @@ function inst_rec(i)
   R.SetOnlyTrackSelected(b.tr)
   pcall(R.Main_OnCommand, 40913, 0)   -- scroll the selected track into view
 end
-
-function reload_binds_if_project_changed()
-  if not R.EnumProjects then return end
-  local p = R.EnumProjects(-1)
-  if p ~= S.binds_proj then load_binds(); reset_picks() end
-end

@@ -61,9 +61,10 @@ CFG = {
   separator_max_h = 30,        -- an EMPTY track whose height was set by hand (I_HEIGHTOVERRIDE) to at most this many px is a separator; 0 = off
   debug = false,               -- write events to midimix_log.txt (resource folder)
 
-  -- If Send All sends its own note, put it here (the probe script tells you).
+  -- If Send All sends its own note, put it here (the probe script tells you): then
+  --   tap = Mixer/Instrument mode, hold (hold_s) = controller on/off.
   -- If nil, Send All is detected by its CC "dump" (a burst of CCs), and then:
-  --   tap = next send, double tap = on/off.
+  --   tap = Mixer/Instrument mode, double tap = controller on/off; a hold is not detected.
   send_all_note = nil,
   burst_min = 20,              -- how many different CCs within burst_window count as a dump
   burst_window = 0.15,

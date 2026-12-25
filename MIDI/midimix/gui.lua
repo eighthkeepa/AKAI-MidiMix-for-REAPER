@@ -995,5 +995,6 @@ function draw_gui()
     if pushed > 0 then R.ImGui_PopStyleColor(ctx, pushed) end
     pop_font()
   end
-  if not open then S.gui_open = false end
+  -- the title-bar X stops the script on the same path as the "Close script" button
+  if not open then S.gui_open = false; S.quit = true end
 end

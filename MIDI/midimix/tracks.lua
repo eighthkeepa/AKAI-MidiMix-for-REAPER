@@ -311,6 +311,25 @@ function cleanup_stale_spacers()
   end
 end
 
+-- Another project tab became current. The marks left in the project we came
+-- from (spacers, marker tracks, tints) cannot be reached from here: its tracks
+-- are not in the current project. The track tags remove them when that project
+-- becomes current again, or when the script is started there.
+function check_project_switch(now)
+  if not R.EnumProjects then return end
+  if R.EnumProjects(-1) == S.binds_proj then return end
+  S.markers, S.tinted, S.sp_owned, S.tcache = {}, {}, {}, {}
+  S.anchor_guid, S.sig = nil, ""
+  S.learn_key = nil         -- an armed learn referred to the previous project
+  cleanup_stale_spacers()   -- tagged leftovers in the project that is current now
+  load_binds()              -- also stores the new project in S.binds_proj
+  reset_picks()
+  rebuild(now)
+  S.sig_t = now             -- a new bank: the markers wait for it to settle
+  S.sp_dirty = true
+  dbg("project changed")
+end
+
 function update_spacers()
   S.sp_dirty = false
   local want = {}
@@ -443,7 +462,7 @@ function next_track_send(tr)
   S.flash_page = new + 1
   S.flash_until = R.time_precise() + CFG.page_flash_s
   reset_picks()
-  dbg("track send", strip, "->", new + 1, "of", n)
+  dbg("track send", guid(tr), "->", new + 1, "of", n)
 end
 
 function set_toolbar()

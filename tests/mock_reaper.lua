@@ -164,6 +164,18 @@ function M.new(opts)
   R.GetTrackSendInfo_Value = function(t, _, k, name) if name == "P_DESTTRACK" then return t.sends[k + 1].dest end return t.sends[k + 1][name] or 0 end
   R.SetTrackSendInfo_Value = function(t, _, k, name, v) t.sends[k + 1][name] = v; return true end
 
+  -- Необязательный ValidatePtr2 (opts.validate_ptr): действителен только трек из текущего
+  -- st.tracks (и мастер). Так моделируют смену вкладки проекта: треки ушедшего проекта
+  -- для скрипта недействительны. По умолчанию выключен — старые тесты считают любой указатель действительным.
+  if opts.validate_ptr then
+    R.ValidatePtr2 = function(_, ptr, kind)
+      if kind ~= "MediaTrack*" then return true end
+      if st.master and ptr == st.master then return true end
+      for _, t in ipairs(st.tracks) do if t == ptr then return true end end
+      return false
+    end
+  end
+
   R.SetMixerScroll = function(t) st.mixer_scroll = t end
   R.GetMixerScroll = function() return st.mixer_scroll end
   R.TrackList_AdjustWindows = function() end
@@ -193,7 +205,11 @@ function M.new(opts)
         if name:sub(1, 6) == "ImGui_" then
           return function(...)
             st.gui_calls = st.gui_calls + 1
-            if name == "ImGui_Begin" then return true, true end
+            if name == "ImGui_Begin" then
+              st.gui_begin_n = (st.gui_begin_n or 0) + 1
+              return true, st.gui_begin_open ~= false   -- st.gui_begin_open = false: крестик на заголовке (visible=true, open=false)
+            end
+            if name == "ImGui_End" then st.gui_end_n = (st.gui_end_n or 0) + 1 end
             if name == "ImGui_BeginTable" or name == "ImGui_BeginTabBar" or name == "ImGui_BeginTabItem" then return true end
             if name == "ImGui_Checkbox" or name == "ImGui_SliderInt" or name == "ImGui_SliderDouble" then
               local id, v = select(2, ...), nil

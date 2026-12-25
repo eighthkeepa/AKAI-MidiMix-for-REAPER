@@ -263,7 +263,8 @@ function poll_midi(now)
     if not seq or seq == 0 then break end
     if idx == 0 then newest = seq end
     if S.last_seq and seq <= S.last_seq then break end
-    if S.last_seq and S.in_idx[dev] and buf and #buf >= 3 then evs[#evs + 1] = buf end
+    -- 0x10000 is set when the input is enabled for control messages only: keep the device number
+    if S.last_seq and S.in_idx[(dev or -1) & 0xFFFF] and buf and #buf >= 3 then evs[#evs + 1] = buf end
   end
   if newest then S.last_seq = newest elseif S.last_seq == nil then S.last_seq = 0 end
 

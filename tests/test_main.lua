@@ -385,6 +385,23 @@ test("канал и устройство фильтруются", function()
   no_errors(st)
 end)
 
+test("вход включён только для control messages: бит 0x10000 в индексе устройства не мешает", function()
+  local st = setup()
+  st.dev_in = 1 | 0x10000                 -- REAPER ставит бит 0x10000, если вход включён только для control messages
+  local step = math.floor(step_for_gain(1))
+  st.cc(FADER[1], step); st.run(0.1); st.cc(FADER[1], step - 30); st.run(0.1)
+  check(st.tracks[1].D_VOL < 1, "фейдер двигает громкость")
+  st.cc(BOT[2], 64); st.run(0.1); st.cc(BOT[2], 127); st.run(0.1)
+  check(near(st.tracks[2].D_PAN, 1, 0.01), "нижняя ручка двигает панораму")
+  press(st, MUTE[3])
+  check(st.tracks[3].B_MUTE == 1, "кнопка Mute работает")
+  press(st, REC[4])
+  check(st.tracks[4].I_RECARM == 1, "кнопка Rec работает")
+  st.push(0x90, MUTE[5], 127, 0 | 0x10000); st.run(0.1)   -- чужое устройство с тем же битом
+  check(st.tracks[5].B_MUTE == 0, "другое устройство по-прежнему игнорируется")
+  no_errors(st)
+end)
+
 test("выход: пробелы сняты, диоды погашены", function()
   local st = setup({ tracks = 12 })
   press(st, MUTE[1])
@@ -575,6 +592,37 @@ test("окно: кнопки Pause/Resume и Close script, N/N посыла", fu
   local n = st.gui_calls
   st.run(0.3)
   check(st.gui_calls == n, "после Close script цикл остановлен")
+end)
+
+test("окно: крестик на заголовке останавливает скрипт как Close script", function()
+  local st = setup({ gui = true, tracks = 12 })
+  check(st.tracks[1].I_SPACER == 1 and st.tracks[9].I_SPACER == 1, "пробелы стоят")
+  local from = #st.out
+  st.gui_begin_open = false; st.tick(); st.gui_begin_open = nil   -- один кадр: visible=true, open=false
+  check(st.gui_begin_n == st.gui_end_n, "Begin и End спарены в кадре закрытия")
+  st.run(0.12)                     -- ~4 тика: первая (включённая) фаза мигания выхода
+  check(st.led(MUTE[1]) == 127, "мигание выхода началось")
+  st.run(1.0)
+  local ons, prev = 0, 0
+  for i = from + 1, #st.out do
+    if st.out[i][2] == MUTE[1] then
+      local v = st.out[i][3]
+      if v == 127 and prev ~= 127 then ons = ons + 1 end
+      prev = v
+    end
+  end
+  check(ons == 2, "mute 1 мигнул дважды")
+  check(st.led(MUTE[1]) == 0 and st.led(REC[8]) == 0 and st.led(BL) == 0, "в конце всё погашено")
+  check(st.toggles[1234] == 0, "кнопка панели выключена")
+  check(st.tracks[1].I_SPACER == 0 and st.tracks[9].I_SPACER == 0, "пробелы убраны")
+  check(#st.defers == 0, "defer-цепочка закончилась")
+  local n = st.gui_calls
+  st.run(0.3)
+  check(st.gui_calls == n, "окно больше не рисуется")
+  st.note_on(MUTE[2]); st.run(0.1); st.note_off(MUTE[2]); st.run(0.1)
+  check(st.tracks[2].B_MUTE == 0, "контроллер больше не управляет")
+  st.exit()
+  no_errors(st)
 end)
 
 test("Rec: при track_sends=false переключается сразу, при true на отпускании", function()
@@ -1471,6 +1519,144 @@ test("смена вкладки проекта: привязки ручек пе
   local v = st.tracks[1].fxlist[1].params[1].val
   st.cc(BOT[1], 80); st.run(0.1)
   check(near(st.tracks[1].fxlist[1].params[1].val, v), "обратно: привязка исходного проекта по-прежнему пуста")
+  no_errors(st)
+end)
+
+local function tagged(t, key)
+  local v = t.strs and t.strs["P_EXT:" .. key]
+  return v ~= nil and v ~= ""
+end
+
+test("смена вкладки проекта A -> B -> A: пробелы ушедшего проекта убираются, после выхода их нет", function()
+  for _, vp in ipairs({ false, true }) do
+    local st = setup({ validate_ptr = vp })
+    local A = st.tracks
+    local function spacers(list)
+      local n = 0
+      for _, t in ipairs(list) do if t.I_SPACER == 1 then n = n + 1 end end
+      return n
+    end
+    check(spacers(A) == 2, "в A два пробела (T1, T9)")
+    st.tracks = {}; st.project = "projB"                  -- вкладка проекта B
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.1)
+    check(spacers(st.tracks) == 2, "в B пробелы поставлены сразу")
+    st.run(0.4)
+    check(spacers(A) == 2, "в ушедшем A пробелы остались с метками (убираются при возврате)")
+    st.tracks = A; st.project = "proj"                    -- назад в A
+    st.run(0.5)
+    check(spacers(A) == 2 and A[1].I_SPACER == 1 and A[9].I_SPACER == 1, "в A снова ровно два пробела: T1 и T9")
+    st.exit()
+    check(spacers(A) == 0, "после выхода в A пробелов нет")
+    local left = false
+    for _, t in ipairs(A) do if tagged(t, "midimix_spacer") then left = true end end
+    check(not left, "меток пробелов в A не осталось")
+    no_errors(st)
+  end
+end)
+
+test("смена вкладки проекта: маркер-треки не накапливаются", function()
+  local st = setup({ tracks = 10, validate_ptr = true, cfg = "return { highlight = 'markers' }" })
+  local A = st.tracks
+  local function marks(list)
+    local n = 0
+    for _, t in ipairs(list) do if t.name:find("^MidiMix") then n = n + 1 end end
+    return n
+  end
+  check(#A == 12 and marks(A) == 2, "в A два маркер-трека")
+  for round = 1, 2 do
+    st.tracks = {}; st.project = "projB"
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.5)                                           -- маркеры встают через 0,3 с после смены
+    check(#st.tracks == 12 and marks(st.tracks) == 2, "в B ровно два маркера (круг " .. round .. ")")
+    st.tracks = A; st.project = "proj"
+    st.run(0.5)
+    check(#A == 12 and marks(A) == 2, "после возврата в A ровно два маркера, старые удалены по метке (круг " .. round .. ")")
+  end
+  st.exit()
+  check(#A == 10 and marks(A) == 0, "после выхода в A десять треков и ни одного маркера")
+  no_errors(st)
+end)
+
+test("смена вкладки проекта: режим color, после возврата исходные цвета на месте", function()
+  local orig = 0x1000000 | 200 | (100 << 8) | (50 << 16)
+  local st = setup({ tracks = 10, validate_ptr = true, cfg = "return { highlight = 'color' }", before = function(s)
+    s.tracks[1].I_CUSTOMCOLOR = orig
+  end })
+  local A = st.tracks
+  check(A[1].I_CUSTOMCOLOR ~= orig and A[2].I_CUSTOMCOLOR ~= 0, "банк в A подкрашен")
+  st.tracks = {}; st.project = "projB"
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.5)
+  check(st.tracks[1].I_CUSTOMCOLOR ~= 0, "банк в B подкрашен")
+  check(A[1].I_CUSTOMCOLOR ~= orig, "в ушедшем A подкраска осталась с меткой (снимается при возврате)")
+  st.tracks = A; st.project = "proj"
+  st.run(0.5)
+  check(A[1].I_CUSTOMCOLOR ~= orig, "после возврата A снова подкрашен")
+  check(tagged(A[1], "midimix_origcolor") and A[1].strs["P_EXT:midimix_origcolor"] == tostring(orig), "метка помнит исходный цвет, а не подкраску")
+  st.exit()
+  check(A[1].I_CUSTOMCOLOR == orig and (A[2].I_CUSTOMCOLOR or 0) == 0 and (A[8].I_CUSTOMCOLOR or 0) == 0, "после выхода цвета A на месте")
+  check(not tagged(A[1], "midimix_origcolor"), "меток цвета в A не осталось")
+  no_errors(st)
+end)
+
+test("смена вкладки проекта: помеченные остатки в новом текущем проекте убираются", function()
+  local A, orig = {}, 0x1000000 | 255
+  local st = setup({ tracks = 6, validate_ptr = true, before = function(s)
+    A = s.tracks                                         -- проект A со следами прошлого запуска
+    local m = s.add_track("MidiMix \u{25BC}"); m.strs = { ["P_EXT:midimix_marker"] = "1" }
+    A[2].I_SPACER = 1; A[2].strs = { ["P_EXT:midimix_spacer"] = "1" }
+    A[3].I_CUSTOMCOLOR = 0x1000000 | 300; A[3].strs = { ["P_EXT:midimix_origcolor"] = tostring(orig) }
+    A[4].I_SPACER = 1                                    -- чужой пробел, не трогаем
+    s.tracks = {}                                        -- скрипт стартует в чистом проекте B
+    for i = 1, 6 do s.add_track("B" .. i) end
+  end })
+  st.tracks = A; st.project = "stale"
+  st.run(0.5)
+  local names = {}
+  for _, t in ipairs(A) do names[#names + 1] = t.name end
+  check(#A == 6 and not table.concat(names, ","):find("MidiMix"), "старый маркер-трек удалён")
+  check(A[2].I_SPACER == 0 and not tagged(A[2], "midimix_spacer"), "старый помеченный пробел снят")
+  check(A[3].I_CUSTOMCOLOR == orig and not tagged(A[3], "midimix_origcolor"), "исходный цвет возвращён по метке")
+  check(A[4].I_SPACER == 1, "чужой пробел не тронут")
+  check(A[1].I_SPACER == 1 and tagged(A[1], "midimix_spacer"), "новый пробел банка поставлен")
+  st.exit()
+  check(A[1].I_SPACER == 0 and A[4].I_SPACER == 1 and st.toggles[1234] == 0, "после выхода наших пробелов нет")
+  no_errors(st)
+end)
+
+test("смена вкладки проекта: привязки перечитываются сразу, а не опросом раз в секунду", function()
+  local st = setup({ tracks = 3, before = function(s)
+    s.tracks[1].fxlist = { { guid = "{FX9}", name = "Plug", params = { { name = "p1", val = 0.2 } } } }
+    s.projext_other["MidiMixLua/bind_bot1"] = s.tracks[1].guid .. "|{FX9}|0"
+  end })
+  send_dump(st); st.run(0.7)          -- одиночный Send All: режим «инструмент»
+  st.project = "proj2"; st.run(0.1)   -- вкладка сменилась: привязки уже действуют
+  st.cc(BOT[1], 28); st.run(0.1)
+  check(st.tracks[1].fxlist[1].params[1].val > 0.2, "привязка другого проекта заработала в первом же тике")
+  no_errors(st)
+end)
+
+test("смена вкладки проекта: взведённый learn сбрасывается", function()
+  local st = setup({ gui = true, tracks = 4, cfg = "return { send_all_note = 28 }", before = function(s)
+    s.tracks[2].fxlist = { { guid = "{FX1}", name = "Dexed", params = { { name = "Cutoff", val = 0.2 } } } }
+  end })
+  press(st, SENDALL); st.run(0.9)                              -- режим инструмент
+  st.gui_set = { ["Learn mode (turn a knob, then touch a parameter)##learn"] = true }
+  st.run(0.1); st.gui_set = nil; st.run(0.1)
+  st.cc(TOP[1], 10); st.run(0.05); st.cc(TOP[1], 12); st.run(0.1)
+  local from = #st.out; st.run(0.6)                            -- взведённый learn мигает Mute-диодом полосы
+  local saw_on, saw_off = false, false
+  for i = from + 1, #st.out do
+    if st.out[i][2] == MUTE[1] then
+      if st.out[i][3] == 127 then saw_on = true elseif st.out[i][3] == 0 then saw_off = true end
+    end
+  end
+  check(saw_on and saw_off, "learn взведён (Mute-диод полосы мигает)")
+  st.project = "proj2"; st.run(0.4)                            -- вкладка сменилась: learn сброшен
+  check(st.led(MUTE[1]) == 0, "после смены вкладки learn-диод погашен")
+  st.touched = { 2, 0, 1 }; st.run(0.3)
+  check(st.projext_other["MidiMixLua/bind_top1"] == nil, "привязка не записана после сброса")
   no_errors(st)
 end)
 
