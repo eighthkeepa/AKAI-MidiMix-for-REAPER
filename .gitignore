@@ -19,3 +19,7 @@ __pycache__/
 Thumbs.db
 .idea/
 .vscode/
+
+# original READMEs kept as local backups
+README.backup.md
+README.ru.backup.md

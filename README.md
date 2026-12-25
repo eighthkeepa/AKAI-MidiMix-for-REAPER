@@ -3,8 +3,8 @@
 <h1 align="center">AKAI MidiMix for REAPER</h1>
 
 <p align="center">
-Control REAPER with your Akai MIDI Mix.<br>
-One Lua script. No ReaLearn, OSC or extra extensions.
+Mix tracks, adjust sends and control plugins from your Akai MIDI Mix.<br>
+One Lua script. No ReaLearn or OSC setup required.
 </p>
 
 <p align="center">
@@ -13,51 +13,80 @@ One Lua script. No ReaLearn, OSC or extra extensions.
 
 ## Quick start
 
-### Recommended: install with ReaPack
-1. In REAPER, open Extensions > ReaPack > Import repositories and paste:
-   `https://github.com/eighthkeepa/AKAI-MidiMix-for-REAPER/raw/main/index.xml`
-2. Open Browse packages, search for “AKAI MidiMix” and install **AKAI MidiMix for REAPER**.
-3. To use the window, install **ReaImGui** through ReaPack too.
+### Install with ReaPack (recommended)
 
-### Manual install
-1. In REAPER, choose Options > Show REAPER resource path and open the `Scripts` folder.
-2. Copy the contents of `MIDI/` there: `AKAI MidiMix.lua` and the `midimix/` folder. Keep them together.
+1. Open **Extensions → ReaPack → Import repositories** in REAPER and paste the URL below.
 
-### Enable MIDI and start the script
-1. In Preferences > MIDI Devices, enable both input and output for the MIDI Mix. Output is needed for the LEDs.
-2. If a track uses “All MIDI inputs”, change its input so it doesn't receive notes from the MIDI Mix.
-3. Open Actions > Show action list > New action > Load ReaScript, select `AKAI MidiMix.lua` and run it. Add the action to a toolbar if you want a button to start and stop the script.
+   ```text
+   https://github.com/eighthkeepa/AKAI-MidiMix-for-REAPER/raw/main/index.xml
+   ```
 
-If a button or LED behaves unexpectedly, run **AKAI MidiMix probe**. It lights the LEDs one at a time and shows the MIDI messages sent by the controller.
+2. Open **Extensions → ReaPack → Browse packages**, search for `AKAI MidiMix` and install **AKAI MidiMix for REAPER**.
+3. For the mixer window and plugin mapping editor, install [ReaImGui](https://github.com/cfillion/reaimgui) through ReaPack. The controller works without the window.
 
-Use the controller's faders, knobs and buttons to control tracks in REAPER. Its LEDs show track states, and the optional window mirrors the mixer layout on screen.
+### Install manually
+
+Open **Options → Show REAPER resource path** and go to `Scripts`. Copy `AKAI MidiMix.lua` and the `midimix/` folder from [MIDI/](MIDI/) into the same directory. To use the mixer window, install ReaImGui as well.
+
+### Connect and run
+
+1. In **Preferences → Audio → MIDI Devices**, enable the MIDI Mix input and output. The output drives the LEDs. For control only, select **Enable input for control messages**.
+2. If a track set to **All MIDI inputs** plays notes when you press a button, select your keyboard as that track’s input.
+3. Open **Actions → Show action list**. For a manual install, first choose **New action → Load ReaScript** and select `AKAI MidiMix.lua`. Find `AKAI MidiMix` in the list and run it. You can also add the action to a toolbar.
+
+Try moving a fader slowly. It takes control when it reaches the track’s current level. This is called **soft takeover**. It keeps the volume from jumping when you switch banks or move a fader with the mouse.
+
+> **Buttons or LEDs behaving unexpectedly?** Install and run the separate **AKAI MidiMix probe** package, or load `AKAI MidiMix probe.lua` from `MIDI/`. It lights the LEDs in sequence and shows incoming notes and CC messages. This is useful if you’ve changed the factory mapping.
 
 ## Mixer controls
 
-**24 knobs, 9 faders and 24 buttons**
-- Faders control track volume, up to +12 dB. The Master fader controls the master track.
-- The bottom row controls pan, the middle row stereo width, and the top row send levels.
-- Each strip has Mute, Solo and Rec controls.
-- Soft takeover prevents sudden jumps. Turn a knob until it reaches the parameter's current value; it will then take control.
-- Tracks are grouped into banks of up to eight. Bank Left and Bank Right switch banks. Hold either button to jump to the first or last bank. Solo + Bank moves one track at a time.
+By default, the eight channel faders control the first eight tracks visible in REAPER’s mixer. This group is a **bank**. The ninth fader controls the master. You can change the bank size (1–8 tracks) and fader maximum (default +12 dB) in Settings.
 
-**Master track**
-Hold Bank Right and press Mute or Solo to change the master's state. While holding Bank Right, turn any bottom-row knob to adjust master pan.
+| Control | Action |
+|---|---|
+| Bottom / middle / top knobs | Pan / stereo width / send level |
+| Bank Left / Bank Right | Previous / next bank |
+| Hold either Bank button for 0.5 seconds, then release | Jump to the first / last bank |
+| Solo + Bank Left / Bank Right | Shift the bank by one track |
+| Solo + Mute | Toggle solo for that track |
+| Tap Solo | Solo the whole bank, or clear solo if all its tracks are soloed |
+| Double-tap Solo | Cycle the Rec action and restore the solo states from before the first tap |
+| Solo + any Rec | Apply the current Rec action to the whole bank |
+| Hold a track’s Rec and tap Send All | Select that track’s next send |
+| Hold Bank Right and press Mute or Solo | Toggle master mute or solo |
+| Hold Bank Right and turn a bottom knob | Adjust master pan |
 
-**Rec buttons**
-The Rec row can arm tracks, mute the send selected in the window, or bypass a track's entire FX chain. Double-tap Solo to switch between these actions.
+**Rec** starts in record-arm mode every time you run the script. Double-tap Solo to cycle through **Rec arm → Send mute → FX bypass**. Send mute toggles the selected send. FX bypass toggles the entire track FX chain. A single Rec press takes effect on release so you can use Rec + Send All without changing the track’s state.
 
-**Plugin parameters**
-In Instrument mode, all 24 knobs control plugin parameters. Select a cell in the window, then adjust a parameter in a plugin on any track or on the master. The script assigns it to the knob and saves the mapping in the project. Mute opens the plugin window; Rec selects the track.
+### Stereo width
 
-**Track types**
-The script detects audio, instrument, bus, VCA, folder and separator tracks. Change a track's type with one click. Separator tracks are skipped by the controller.
+By default, the middle knobs only work on tracks already in Stereo Pan mode. Other strips show `width n/a`. To change pan modes from the controller, go to **Settings → Knobs and faders** and enable *Allow switching tracks to stereo pan from the device*. The two Stereo Pan shortcuts below change the project.
 
-**Mark the current bank**
-In REAPER, mark the tracks in the current bank with spacers, two red marker tracks or a red tint. The script removes the markers it added when it stops. Optionally, the tint can be animated: the bank fills strip by strip during the start-up LED circle and blinks in time with the exit blink (“Fill animation” in Settings, off by default).
+## Mixer and Instrument shortcuts
 
-**Controller LEDs**
-Mute and Rec LEDs show track states in REAPER. Bank LEDs show the current bank and indicate when the script is paused. You can turn off the start-up and exit animations.
+Tap **Send All** once to switch modes. Double-tap it to pause or resume the script. With `global_sends = true`, a single tap in Mixer advances the send for the whole bank. Use the mode selector at the top of the window to switch to Instrument.
+
+| Control | Mixer | Instrument |
+|---|---|---|
+| Mute | Toggle track mute | Open or close the mapped plugin |
+| Rec | Run the current Rec action | Select the mapped track and scroll to it |
+| Solo + Send All | Clear solo on all tracks | Go to the start of the project |
+| Both Bank buttons | Switch the bank to Stereo Pan if allowed | Play / stop |
+| Solo + turn a middle knob | Switch one track to Stereo Pan if allowed | Clear that knob’s mapping |
+
+With the factory mapping, Send All sends a burst of CC messages with no release event. The script can detect taps but can’t tell how long you hold the button.
+
+## Map a plugin parameter
+
+In Instrument mode, up to 24 knobs control plugins while the faders still control volume.
+
+1. Switch to **Instrument** at the top of the window, then open the **Instrument** tab.
+2. Click a slot, or enable **Learn mode** and slowly turn the knob you want to use.
+3. Adjust a parameter in a track or master plugin. The slot now shows the parameter, plugin and track. Save the project to keep the mapping.
+
+REAPER normally runs the script about 30 times a second. Fast turns can skip intermediate values during Learn.
+
+To remove a mapping, click the slot’s `×` or hold Solo and turn the mapped knob. If a strip has several mappings, Mute and Rec use the first one from the top. Take FX and input FX aren’t supported.
 
 ## Mixer window
 
@@ -66,84 +95,54 @@ Mute and Rec LEDs show track states in REAPER. Bank LEDs show the current bank a
   <img src="docs/images/mixer-mpc.png" alt="MPC 2.0-style mixer view" width="48%">
 </p>
 
-The window uses [ReaImGui](https://github.com/cfillion/reaimgui). You don't need to install it unless you want the window; the controller works without it.
+Under **Settings → Window**, choose Classic for horizontal bars or MPC 2.0 for round knobs. You can also switch between English and Russian here. Restart the script after changing the language.
 
-- Choose classic fader strips or round knobs in the MPC 2.0 style.
-- Stereo meters hold peak levels and reflect each track's volume and pan.
-- A line marks 0 dB. The fader scale follows the maximum value you set.
-- The window shows folder bands, track colors and the master strip.
-- Help lists the button combinations. Hover over a pan control, fader or button to see a hint.
-- Instrument is where you manage plugin mappings; Settings contains the other options.
-- The interface is available in English and Russian. The title bar uses Akai Red.
+- Stereo meters show peaks and reflect fader and pan settings by default. The 0 dB line stays visible as the scale adjusts to the fader maximum.
+- Track colors, folder groups, send destinations and the master strip mirror your project. Hover over a control for a hint or open **Help** for shortcuts.
+- The script recognizes audio tracks, instruments, buses, VCAs, folders and separators. Click a strip’s header to correct its type. Separators take up an inactive strip unless you enable *Skip separator tracks*.
 
-## Button combinations
+> **Closing the window with × leaves the script running.** To stop it, click **Close script** before closing the window, or terminate the running script from the action list.
 
-| Action | How |
-|---|---|
-| Volume | Faders; Master controls the master track |
-| Pan / width / send | Bottom / middle / top row of knobs |
-| Mute a track | Mute |
-| Arm a track or run the current Rec action | Press Rec; it runs when you release the button |
-| Solo one track | Hold Solo and press that strip's Mute |
-| Solo the whole bank | Tap Solo; tap it again to restore the previous state |
-| Arm the whole bank | Solo + any Rec |
-| Clear Solo on all tracks | Solo + Send All |
-| Previous / next bank | Bank Left / Bank Right |
-| First / last bank | Hold Bank Left or Bank Right for half a second, then release |
-| Move by one track | Solo + Bank |
-| Master mute / solo / pan | Hold Bank Right and press Mute / Solo, or turn a bottom-row knob |
-| Select the next send for one track | Hold its Rec and tap Send All |
-| Pause / resume | Double-tap Send All |
-| Change the Rec-row action | Double-tap Solo; the second tap also restores the bank's previous Solo state |
-| Turn Instrument mode on or off | Tap Send All once |
+### Bank highlighting and LEDs
 
-The Help tab lists the same combinations.
+In **Settings → Mixer**, choose spacers, two red marker tracks, a red tint or no highlight. On normal exit the script removes its markers and restores the original colors and spacing. With the tint selected, **Fill animation** fills the bank one track at a time on startup and blinks on exit. It’s off by default.
 
-Send All sends a burst of CC messages, not a MIDI note. It can detect single and double taps, but not a hold.
+- Both Bank LEDs are off on the first bank. Bank Right blinks faster as you move through the project. Both LEDs stay lit while paused.
+- Only Mute, Rec and Bank have LEDs. In Mixer, Mute blinks for soloed tracks and Rec shows the current action’s state. You can turn off the startup and exit animations.
+- With eight strips, send 3 lights three Rec LEDs and send 11 flashes three. This identifies sends 1–16. Higher sends still work.
 
-**Pan mode stays as it is by default.** To let the controller switch tracks to stereo pan, enable “Allow switching tracks to stereo pan from the device” in Settings. Then Solo + a middle-row knob switches one track; pressing Bank Left and Bank Right together switches the whole bank. With the option off, the width knob works only on tracks already in stereo pan mode. The window shows “width n/a” for other tracks.
+## Configuration
 
-## Settings
-
-Settings are saved in REAPER. To keep them in a separate file, create `midimix_config.lua` next to the script:
+The window saves settings in REAPER. To set your own defaults, put `midimix_config.lua` beside `AKAI MidiMix.lua`. Here’s an example for a six-track bank.
 
 ```lua
 return {
-  bank_size = 6,           -- strips per bank (1..8)
-  highlight = "color",     -- spacers | markers | color | none
-  mixer_style = "mpc",     -- classic | mpc
-  language = "en",         -- en | ru
+  bank_size = 6,           -- 1 to 8 tracks
+  highlight = "color",     -- spacers, markers, color or none
+  mixer_style = "mpc",     -- classic or mpc
+  language = "en",         -- en or ru
   sends_by_name = true,    -- match sends by destination name
-  follow_mixer = true,     -- follow the mixer scroll position
+  follow_mixer = true,     -- move the bank when you scroll the mixer
 }
 ```
 
-Default values are listed at the top of `midimix/settings.lua`. Settings saved in the window take precedence over the config file. “Reset to defaults” clears saved settings.
+Add `window = false,` inside the table to run without the window. Saved window settings override the file. **Reset to defaults** clears those overrides. See [settings.lua](MIDI/midimix/settings.lua) for the built-in defaults.
 
-## Notes
+## Development
 
-- Only Mute, Rec and Bank buttons have LEDs; that's how the controller is built.
-- The script reads MIDI about 30 times per second. Fast knob turns may skip values, so turn steadily when mapping a plugin parameter.
-- Plugin mappings work with track FX and master FX. Item FX and input FX aren't supported yet.
-- The controller can show the first 16 sends on each track. Later sends still work, but their numbers aren't shown.
-- The Rec-row action isn't saved between runs. The buttons start in record-arm mode.
+[AKAI MidiMix.lua](MIDI/AKAI%20MidiMix.lua) loads the [modules](MIDI/midimix/) into one Lua environment. They share `CFG`, `S` and helper functions. Keep changes in the relevant module. ReaPack reads `@version`, `@provides` and `@changelog` from the main script.
 
-## For developers
+Run these commands from the repository root. Both require Python and `lupa`. The preview script also needs Pillow.
 
+```sh
+python3 -I tests/run.py
+python3 -I tests/render_preview.py
 ```
-MIDI/AKAI MidiMix.lua         main script
-MIDI/midimix/                 modules: settings, lang, device, tracks, instrument, input, gui, highlight
-MIDI/AKAI MidiMix probe.lua   hardware probe
-tests/                        automated checks: python3 -I tests/run.py   (needs lupa)
-                              README images:     python3 -I tests/render_preview.py   (needs lupa, Pillow)
-```
-
-All modules share one environment, so `CFG`, `S` and helper functions are available throughout. Add new code to the relevant module. ReaPack tags (`@version`, `@provides`, `@changelog`) are at the top of the main script.
 
 ## Credits
 
-Project idea, hardware testing and design decisions: The Eighth.
+Project idea, hardware testing and design decisions by **The Eighth**.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+[GPL-3.0-or-later](LICENSE).
