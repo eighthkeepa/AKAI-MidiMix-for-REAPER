@@ -14,6 +14,7 @@ function M.new(opts)
     script_path = opts.script_path or "/nonexistent/AKAI MidiMix.lua",
     spacer_works = opts.spacer_works ~= false,
     nextguid = 0, projext = {}, projext_other = {}, project = "proj", commands = {},
+    master = { guid = "{MASTER}", D_VOL = 1, sends = {} },   -- в REAPER мастер-трек есть всегда
     writes = {},                       -- журнал записей в REAPER (см. jw ниже)
     projects = {},                     -- реестр проектов: { ptr = ..., tracks = ..., ext = ... }
     closed_proj = {},                  -- ptr -> true для закрытых проектов
@@ -182,7 +183,7 @@ function M.new(opts)
 
   R.CountTracks = function(proj) return #tracks_of(proj) end
   R.GetTrack = function(proj, i) return tracks_of(proj)[i + 1] end
-  R.GetMasterTrack = function() st.master = st.master or { guid = "{MASTER}", D_VOL = 1, sends = {} }; return st.master end
+  R.GetMasterTrack = function() return st.master end
   R.GetTrackGUID = function(t) chk(t); return t.guid end
   R.GetTrackName = function(t) chk(t); return true, t.name or "master" end
   R.GetTrackColor = function(t) chk(t); return t.color or 0 end

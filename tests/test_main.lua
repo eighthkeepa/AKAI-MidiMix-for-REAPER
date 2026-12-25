@@ -1660,5 +1660,243 @@ test("смена вкладки проекта: взведённый learn сб�
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- Send All без своей ноты: сбор / классификация / применение
+---------------------------------------------------------------------------
+local function bind24(s, tr)
+  s.tracks[tr].fxlist = { { guid = "{FX1}", name = "Dexed", params = { { name = "p1", val = 0.5 } } } }
+  for _, row in ipairs({ "top", "mid", "bot" }) do
+    for i = 1, 8 do s.projext["MidiMixLua/bind_" .. row .. i] = s.tracks[tr].guid .. "|{FX1}|0" end
+  end
+end
+-- пачка CC за один тик: 8 полос по 4 ручки + мастер, значения 64 (около 0.5)
+local function b_dump_tick(st, mode)
+  local list = {}
+  for i = 1, 8 do
+    list[#list + 1] = { FADER[i], 64 }; list[#list + 1] = { TOP[i], 64 }
+    list[#list + 1] = { MID[i], 64 }; list[#list + 1] = { BOT[i], 64 }
+  end
+  list[#list + 1] = { 62, 64 }
+  if mode == "reversed" then
+    local r = {}
+    for i = #list, 1, -1 do r[#r + 1] = list[i] end
+    list = r
+  elseif mode == "master_first" then
+    local m = table.remove(list)
+    table.insert(list, 1, m)
+  end
+  for _, e in ipairs(list) do st.cc(e[1], e[2]) end
+end
+local function bind_stats(s)
+  local n, starts = 0, 0
+  for _, v in ipairs(s.commands) do if v == "gostart" then starts = starts + 1 end end
+  for k, v in pairs(s.projext) do
+    if k:match("^MidiMixLua/bind_") and type(v) == "string" and v:find("{FX1}", 1, true) then n = n + 1 end
+  end
+  return n, starts
+end
+local function fxwrites(s)
+  local n = 0
+  for _, w in ipairs(s.writes) do if w.fn == "TrackFX_SetParamNormalized" then n = n + 1 end end
+  return n
+end
+
+test("Send All дамп: Instrument, Solo + дамп в 1 тик сохраняет все 24 привязки", function()
+  for _, mode in ipairs({ "normal", "reversed", "master_first" }) do
+    for _, rel in ipairs({ "same", "next", "two" }) do
+      local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+      b_dump_tick(st); st.run(0.9)                       -- тап: режим инструмент
+      st.note_on(SOLO); st.run(0.06)
+      b_dump_tick(st, mode)
+      if rel == "same" then st.note_off(SOLO)
+      elseif rel == "next" then st.tick(0.03); st.note_off(SOLO)
+      else st.tick(0.03); st.tick(0.03); st.note_off(SOLO) end
+      st.run(0.3)
+      local n, starts = bind_stats(st)
+      check(n == 24, mode .. "/" .. rel .. ": привязки " .. n .. "/24")
+      check(starts == 1, mode .. "/" .. rel .. ": GoStart " .. starts)
+      check(fxwrites(st) == 0, mode .. "/" .. rel .. ": дамп писал параметры (" .. fxwrites(st) .. ")")
+      no_errors(st)
+    end
+  end
+end)
+
+test("Send All дамп: Instrument, Solo + дамп в 4 тика сохраняет все 24 привязки", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                           -- режим инструмент
+  st.note_on(SOLO); st.run(0.06)
+  for i = 1, 8 do st.cc(FADER[i], 64) end; st.tick(0.03)
+  for i = 1, 8 do st.cc(TOP[i], 64) end; st.tick(0.03)
+  for i = 1, 8 do st.cc(MID[i], 64) end; st.tick(0.03)
+  for i = 1, 8 do st.cc(BOT[i], 64) end; st.cc(62, 64); st.tick(0.03)
+  st.note_off(SOLO); st.run(0.3)
+  local n, starts = bind_stats(st)
+  check(n == 24, "привязки " .. n .. "/24")
+  check(starts == 1, "GoStart " .. starts)
+  check(fxwrites(st) == 0, "дамп писал параметры (" .. fxwrites(st) .. ")")
+  no_errors(st)
+end)
+
+test("Send All дамп: Mixer, Solo + дамп снимает соло и не меняет Stereo Pan", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil, allow_panmode_change = true }",
+    before = function(s) s.tracks[1].I_SOLO = 2 end })
+  st.note_on(SOLO); st.run(0.06)
+  b_dump_tick(st); st.run(0.3)
+  st.note_off(SOLO); st.run(0.1)
+  check(st.tracks[1].I_SOLO == 0, "соло снято")
+  local n = 0
+  for i = 1, 8 do if st.tracks[i].I_PANMODE ~= 0 then n = n + 1 end end
+  check(n == 0, "панрежим менялся " .. n .. "/8")
+  for _, w in ipairs(st.writes) do
+    check(w.k ~= "I_PANMODE", "запись I_PANMODE в журнале")
+  end
+  no_errors(st)
+end)
+
+test("Send All дамп: выбранные ручки, порог, ширина, посыл, мастер — ноль записей", function()
+  local st = setup({ tracks = 12, before = function(s)
+    s.tracks[2].I_PANMODE = 5
+    s.add_send(s.tracks[2], s.tracks[9], 1)
+  end })
+  local zero = math.floor(step_for_gain(1))
+  st.cc(FADER[1], zero); st.run(0.1)                     -- подхват фейдера
+  st.cc(BOT[2], 64); st.run(0.1)                         -- подхват панорамы
+  st.cc(MID[2], 127); st.run(0.1)                        -- подхват ширины (stereo pan)
+  st.cc(TOP[2], zero); st.run(0.1)                       -- подхват посыла
+  st.cc(62, zero); st.run(0.1)                           -- подхват мастера
+  local wr0 = #st.writes
+  check(#st.writes > 0, "подхват действительно писал (контроль)")
+  -- дамп: значения «равно текущему» и «далеко от текущего»
+  st.cc(FADER[1], zero); st.cc(FADER[2], 10)
+  st.cc(BOT[2], 64); st.cc(BOT[3], 100)
+  st.cc(MID[2], 127); st.cc(MID[3], 30)
+  st.cc(TOP[2], zero); st.cc(TOP[3], 20)
+  for i = 3, 8 do st.cc(FADER[i], 10); st.cc(TOP[i], 20); st.cc(MID[i], 30); st.cc(BOT[i], 100) end
+  st.cc(62, zero)
+  st.run(0.4)
+  check(#st.writes == wr0, "дамп писал состояние (" .. (#st.writes - wr0) .. " записей)")
+  no_errors(st)
+end)
+
+test("Send All дамп: пересечение порога внутри дампа не двигает панораму", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 70); st.run(0.1)                         -- далеко: физ. положение запомнено
+  local list = {}
+  for i = 1, 8 do
+    list[#list + 1] = { FADER[i], 64 }; list[#list + 1] = { TOP[i], 64 }
+    list[#list + 1] = { MID[i], 64 }; list[#list + 1] = { BOT[i], 64 }
+  end
+  list[#list + 1] = { 62, 64 }
+  for _, e in ipairs(list) do st.cc(e[1], e[1] == 18 and 50 or e[2]) end
+  st.run(0.4)
+  check(st.tracks[1].D_PAN == 0, "панорама " .. tostring(st.tracks[1].D_PAN))
+  -- контроль: те же два CC по живому каналу двигают панораму
+  local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st2.cc(BOT[1], 70); st2.run(0.1)
+  st2.cc(BOT[1], 50); st2.run(0.1)
+  check(st2.tracks[1].D_PAN ~= 0, "контроль: живое пересечение двигает pan")
+  no_errors(st)
+end)
+
+test("Send All дамп: Learn не взводится и привязку не пишет", function()
+  local st = setup({ gui = true, tracks = 4, cfg = "return { send_all_note = nil }", before = function(s)
+    s.tracks[2].fxlist = { { guid = "{FX1}", name = "Dexed", params = { { name = "p1", val = 0.5 } } } }
+  end })
+  b_dump_tick(st); st.run(0.9)                           -- режим инструмент
+  st.gui_set = { ["Learn mode (turn a knob, then touch a parameter)##learn"] = true }
+  st.run(0.1); st.gui_set = nil; st.run(0.1)
+  local from = #st.out
+  b_dump_tick(st); st.run(0.5)
+  check(st.projext["MidiMixLua/bind_top1"] == nil, "привязка записана")
+  local blinked = false
+  for i = from + 1, #st.out do
+    if st.out[i][2] == MUTE[1] and st.out[i][3] == 127 then blinked = true end
+  end
+  check(not blinked, "learn-диод мигал")
+  no_errors(st)
+end)
+
+test("обычная ручка работает в тик сразу после дампа (1 тик и 4 тика)", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  b_dump_tick(st); st.tick()                             -- дамп обработан
+  st.cc(FADER[1], 100); st.tick()                        -- пересечение (64 -> 100 через 0 дБ): подхват
+  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает")
+  local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  for i = 1, 8 do st2.cc(FADER[i], 64) end; st2.tick(0.03)
+  for i = 1, 8 do st2.cc(TOP[i], 64) end; st2.tick(0.03)
+  for i = 1, 8 do st2.cc(MID[i], 64) end; st2.tick(0.03)
+  for i = 1, 8 do st2.cc(BOT[i], 64) end; st2.cc(62, 64); st2.tick(0.03)
+  st2.tick()
+  st2.cc(FADER[1], 100); st2.tick()
+  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает")
+  no_errors(st)
+end)
+
+test("задержка: одиночный CC и непрерывный поток применяются в свой тик", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 70); st.run(0.1)
+  st.cc(BOT[1], 40); st.tick()                           -- пересечение: применено в этом же тике
+  check(st.tracks[1].D_PAN < 0, "одиночный CC применён в свой тик")
+  for i = 1, 10 do st.cc(BOT[1], math.max(0, 40 - i * 4)); st.tick() end
+  check(st.tracks[1].D_PAN < -0.9, "поток 10 тиков применён без задержки (" .. tostring(st.tracks[1].D_PAN) .. ")")
+  no_errors(st)
+end)
+
+test("неоднозначное начало: без продолжения применяется за ограниченное время", function()
+  local limit = math.ceil(0.15 / 0.03) + 1
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 70); st.run(0.1)
+  st.cc(BOT[1], 50); st.cc(FADER[1], 80); st.cc(FADER[2], 80); st.cc(FADER[3], 80)
+  local applied = -1
+  for i = 1, limit do
+    st.tick()
+    if st.tracks[1].D_PAN ~= 0 then applied = i; break end
+  end
+  check(applied >= 1 and applied <= limit and st.tracks[1].D_PAN ~= 0,
+    "применено на тике " .. applied .. " (лимит " .. limit .. ")")
+  -- с продолжением без роста: 1 тик
+  local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st2.cc(BOT[1], 70); st2.run(0.1)
+  st2.cc(BOT[1], 50); st2.cc(FADER[1], 80); st2.cc(FADER[2], 80); st2.cc(FADER[3], 80)
+  st2.tick()
+  check(st2.tracks[1].D_PAN == 0, "продолжение ещё держит")
+  st2.cc(BOT[1], 50); st2.cc(FADER[1], 80); st2.cc(FADER[2], 80); st2.cc(FADER[3], 80)
+  st2.tick()
+  check(st2.tracks[1].D_PAN ~= 0, "с продолжением без роста применено на следующем тике")
+  no_errors(st)
+end)
+
+test("33 CC чужого канала и чужого устройства: ничего не применяется", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  local before = st.tracks[1].D_VOL
+  for i = 1, 8 do
+    st.cc(FADER[i], 50, 1); st.cc(TOP[i], 30, 1); st.cc(MID[i], 30, 1); st.cc(BOT[i], 30, 1)
+  end
+  st.cc(62, 100, 1)
+  st.run(0.6)
+  check(near(st.tracks[1].D_VOL, before), "чужой канал не применён")
+  check(st.led(REC[1]) == 0, "режим не переключился")
+  st.push(0xB0, FADER[1], 40, 0); st.run(0.2)
+  check(near(st.tracks[1].D_VOL, before), "чужое устройство не применено")
+  no_errors(st)
+end)
+
+test("Send All дамп при зажатом Rec N: посыл только этого трека", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil, track_sends = true }", before = function(s)
+    s.add_send(s.tracks[1], s.tracks[9], 1)
+    s.add_send(s.tracks[2], s.tracks[9], 1); s.add_send(s.tracks[2], s.tracks[10], 1)
+  end })
+  st.note_on(REC[2]); st.run(0.06)
+  b_dump_tick(st); st.run(0.2)
+  st.note_off(REC[2]); st.run(0.1)
+  check(st.tracks[2].I_RECARM == 0, "Rec взвёл трек")
+  local zero = math.floor(step_for_gain(1))
+  st.cc(TOP[2], zero); st.run(0.1); st.cc(TOP[2], zero - 30); st.run(0.1)
+  check(st.tracks[2].sends[2].D_VOL < 1, "второй посыл трека 2 выбран")
+  check(st.tracks[2].sends[1].D_VOL == 1, "первый посыл трека 2 не тронут")
+  check(st.tracks[1].sends[1].D_VOL == 1, "трек 1 не тронут")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
