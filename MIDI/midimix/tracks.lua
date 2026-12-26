@@ -363,6 +363,7 @@ function leave_project(old)
   if old == nil then return end
   if project_open(old) == false then
     S.markers, S.tinted, S.sp_owned = {}, {}, {}   -- the tab is closed: drop references, no access
+    R.SetExtState("MidiMixLua", "spacers", "", true)   -- forget the saved GUID list: it may hit a same-GUID copy
     return
   end
   pcall(function()

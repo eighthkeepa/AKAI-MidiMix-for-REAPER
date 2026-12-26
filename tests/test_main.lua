@@ -2186,6 +2186,19 @@ test("E/L3: незавершённые состояния на момент по
   press(st3, SOLO); st3.run(0.1); press(st3, SOLO); st3.run(0.2)
   check(st3.tracks[1].I_SOLO ~= 0, "соло банка не переключилось (снимок пережил потерю)")
   no_errors(st3)
+  -- CC из «hold» прямо перед тиком скана: сброс + пропуск буфера, ничего не применяется
+  local st4 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st4.run(0.57)
+  st4.cc(BOT[1], 70); st4.run(0.03)                 -- живой CC: физ. положение, не подхвачено
+  st4.in_names, st4.out_names = { "Other" }, { "Other" }
+  st4.cc(BOT[1], 50); st4.cc(FADER[1], 80); st4.cc(FADER[2], 80); st4.cc(FADER[3], 80)
+  st4.run(0.03)                                     -- тик со сканом: сброс состояния, буфер пропущен
+  st4.run(1.0)
+  replug(st4)
+  st4.run(1.2)
+  check(st4.tracks[1].D_PAN == 0, "CC перед потерей применились после возврата")
+  check(near(st4.tracks[1].D_VOL, 1), "фейдерные CC перед потерей применились")
+  no_errors(st4)
 end)
 
 test("E/L4: устройство с ok=false теряется и возвращается на том же индексе", function()
@@ -2485,6 +2498,74 @@ test("G/R5: Send mute: без послов ничего не меняется", 
   set_send_mode(st)
   press(st, REC[1]); st.run(0.1)
   check((st.tracks[1].I_RECARM or 0) == 0, "без послов сработал arm")
+  no_errors(st)
+end)
+
+---------------------------------------------------------------------------
+-- Счётчик различных CC и паузы в дампе (batch I)
+---------------------------------------------------------------------------
+-- дамп по частям: ряд ручек за тик, между рядами может быть пустой тик
+local function four_tick_dump(st, gap)
+  st.note_on(SOLO); st.run(0.06)
+  for i = 1, 8 do st.cc(FADER[i], 64) end; st.tick(0.03)
+  if gap then st.tick(0.03) end
+  for i = 1, 8 do st.cc(TOP[i], 64) end; st.tick(0.03)
+  if gap then st.tick(0.03) end
+  for i = 1, 8 do st.cc(MID[i], 64) end; st.tick(0.03)
+  if gap then st.tick(0.03) end
+  for i = 1, 8 do st.cc(BOT[i], 64) end; st.cc(62, 64); st.tick(0.03)
+  st.note_off(SOLO); st.run(0.3)
+end
+
+test("I/1: дамп в 4 тика распознаётся при burst_min 33 и 27", function()
+  for _, min in ipairs({ 33, 27 }) do
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil, burst_min = " .. min .. " }",
+      before = function(s) bind24(s, 2) end })
+    b_dump_tick(st); st.run(0.9)                    -- режим инструмент
+    four_tick_dump(st, false)
+    local n, starts = bind_stats(st)
+    check(n == 24, "min=" .. min .. ": привязки " .. n .. "/24")
+    check(starts == 1, "min=" .. min .. ": GoStart " .. starts)
+    check(fxwrites(st) == 0, "min=" .. min .. ": дамп писал параметры (" .. fxwrites(st) .. ")")
+    no_errors(st)
+  end
+end)
+
+test("I/2: дамп с пустыми тиками между частями: одна команда, ноль записей", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                      -- режим инструмент
+  four_tick_dump(st, true)
+  local n, starts = bind_stats(st)
+  check(n == 24, "привязки " .. n .. "/24")
+  check(starts == 1, "GoStart " .. starts)
+  check(fxwrites(st) == 0, "дамп писал параметры (" .. fxwrites(st) .. ")")
+  -- пустые тики сразу после распознавания тоже ничего не пишут
+  local w = fxwrites(st)
+  st.tick(0.03); st.tick(0.03); st.tick(0.03)
+  check(fxwrites(st) == w, "после распознавания пошли записи")
+  no_errors(st)
+end)
+
+test("I/3: старый Note Off Bank после потери входа инертен", function()
+  local st = setup({ tracks = 12 })
+  st.note_on(BR); st.run(0.1)
+  unplug(st); replug(st)
+  st.note_off(BR); st.run(0.2)                      -- устройство прислало отпускание с опозданием
+  check(st.mixer_scroll == nil, "банк уехал от старого Note Off")
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "первая полоса не T1: банк сместился")
+  no_errors(st)
+end)
+
+test("I/4: старый Note Off Solo после потери входа инертен", function()
+  local st = setup({ tracks = 12 })
+  st.note_on(SOLO); st.run(0.1)
+  unplug(st); replug(st)
+  st.note_off(SOLO); st.run(0.2)
+  for i = 1, 8 do check((st.tracks[i].I_SOLO or 0) == 0, "старое отпускание Solo взвело соло T" .. i) end
+  press(st, SOLO)
+  check(st.tracks[1].I_SOLO ~= 0, "обычное нажатие Solo перестало работать")
+  press(st, SOLO)
   no_errors(st)
 end)
 

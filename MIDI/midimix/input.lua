@@ -95,6 +95,7 @@ function on_note(note, down, now)
         S.solo_used = true
       end
     else
+      if not S.solo_held then return end       -- stale release (e.g. after input loss): inert
       S.solo_held = false
       if not S.solo_used then
         if CFG.rec_modes and S.solo_snap and now - S.solo_tap_t <= CFG.double_tap_s then
@@ -122,6 +123,7 @@ function on_note(note, down, now)
         S.bank_used[d], S.bank_used[-d] = true, true
       end
     else
+      if not S.bank_down[d] then return end    -- stale release (e.g. after input loss): inert
       S.bank_down[d] = false
       if d == 1 then master_layer_release() end
       if not S.bank_used[d] then
@@ -166,7 +168,7 @@ end
 BURST_HINT = 3   -- a tick with this many different CCs may be the start of a dump
 
 function burst_reset()
-  S.burst = { st = "idle", t0 = -100, seen = {}, buf = {}, ["until"] = 0 }
+  S.burst = { st = "idle", t0 = -100, seen = {}, buf = {}, n = 0, ["until"] = 0 }
 end
 
 -- A hold older than burst_window turns out to be movement: replay it in order.
@@ -222,6 +224,7 @@ function classify_burst(evs, now)
         plan.fire_at = fire_index(evs, CFG.burst_min)
         b.st = "tail"
         b.seen = {}
+        b.n = nd
         for _, cc in ipairs(ccs) do b.seen[cc] = true end
         b.buf = {}
         b["until"] = now + CFG.burst_window
@@ -230,6 +233,7 @@ function classify_burst(evs, now)
         b.st = "hold"
         b.t0 = now
         b.seen = {}
+        b.n = nd
         for _, cc in ipairs(ccs) do b.seen[cc] = true end
         b.buf = {}
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
@@ -239,11 +243,16 @@ function classify_burst(evs, now)
       plan.live = true
       return plan
     elseif b.st == "hold" then
+      if nd == 0 then                                -- a tick without CCs does not end a hold
+        plan.skip = true
+        return plan
+      end
       local grew = false
       for _, cc in ipairs(ccs) do
-        if not b.seen[cc] then grew = true; b.seen[cc] = true end
+        if not b.seen[cc] then grew = true; b.seen[cc] = true; b.n = b.n + 1 end
       end
-      if #b.seen >= CFG.burst_min then               -- recognized: it was a dump
+      if grew then b.t0 = now end                    -- the dump is still arriving
+      if b.n >= CFG.burst_min then                   -- recognized: it was a dump
         for cc in pairs(b.seen) do plan.drop[cc] = true end
         for _, e in ipairs(b.buf) do
           if e.t == 0xB0 then S.phys[e.a] = e.b end
@@ -256,7 +265,7 @@ function classify_burst(evs, now)
         b.buf = {}
         b["until"] = now + CFG.burst_window
         return plan
-      elseif not grew then                           -- movement after all: flush
+      elseif not grew then                           -- CCs again but no new ones: movement after all
         plan.replay = b.buf
         b.buf = {}
         b.st = "idle"
@@ -267,23 +276,25 @@ function classify_burst(evs, now)
       plan.skip = true
       return plan
     end
-    -- tail: the window after a recognized dump
-    if nd == 0 then
-      b.st = "idle"
-      plan.live = true
-      return plan
-    end
+    -- tail: the window after a recognized dump; a tick without CCs does not
+    -- end it, only the timeout (extended only by newly absorbed CCs) does
     if now > b["until"] or (nd >= BURST_HINT and all_repeats(ccs, b.seen)) then
-      b.st = "idle"                                  -- a new dump / a new sequence
+      b.st = "idle"                                  -- expired / a new dump or a new sequence
       b.seen = {}
+      b.n = 0
       b.buf = {}
+      if nd == 0 then                                -- expired on a quiet tick
+        plan.live = true
+        return plan
+      end
       -- classify afresh on the next loop pass
     else
       -- unseen CCs are absorbed (the tail of the dump), repeats and notes are live
+      local absorbed = false
       for _, cc in ipairs(ccs) do
-        if not b.seen[cc] then b.seen[cc] = true; plan.drop[cc] = true end
+        if not b.seen[cc] then b.seen[cc] = true; b.n = b.n + 1; plan.drop[cc] = true; absorbed = true end
       end
-      b["until"] = now + CFG.burst_window
+      if absorbed then b["until"] = now + CFG.burst_window end
       return plan
     end
   end
@@ -426,7 +437,6 @@ function poll_midi(now)
     if plan.fire_at == i then on_sendall_burst(now) end
     midi_apply(e, now, plan.drop)
   end
-  if plan.fire_at == #decoded + 1 then on_sendall_burst(now) end
 end
 
 ---------------------------------------------------------------------------
