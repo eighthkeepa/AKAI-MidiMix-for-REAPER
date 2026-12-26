@@ -324,6 +324,7 @@ function check_project_switch(now)
   local old = S.proj
   S.proj = R.EnumProjects(-1)
   leave_project(old)
+  reset_holds()             -- buttons still held from the previous tab must not act in this one
   S.markers, S.tinted, S.sp_owned, S.tcache = {}, {}, {}, {}
   S.anchor_guid, S.sig = nil, ""
   S.learn_key = nil         -- an armed learn referred to the previous project
@@ -358,28 +359,61 @@ function project_open(p)
   return seen[p] == true
 end
 
--- Undo our marks in the project tab we are leaving. Spacers and colours are
--- cleared through the stored track references, gated only by project_open:
--- ValidatePtr2 with project 0 answers for the CURRENT tab, not for `old`.
--- Markers keep the stricter per-project pointer check.
+-- Re-find a stored track reference inside the project list of `proj` without
+-- ever dereferencing the stored pointer itself.
+function refind(proj, tr)
+  for i = 0, R.CountTracks(proj) - 1 do
+    local t = R.GetTrack(proj, i)
+    if t == tr then return t end
+  end
+end
+
+-- Undo our marks in the project tab we are leaving. When the old track list
+-- is readable, every stored reference is re-found in it and validated against
+-- that project (ValidatePtr2 with project 0 answers for the CURRENT tab, not
+-- for `old`); an unreadable list (open == nil) leaves only today's trusted
+-- references. One failing track never stops the others, and the project is
+-- flagged dirty only when something was actually undone.
 function leave_project(old)
   if old == nil then return end
-  if project_open(old) == false then
+  local open = project_open(old)
+  if open == false then
     S.markers, S.tinted, S.sp_owned = {}, {}, {}   -- the tab is closed: drop references, no access
     R.SetExtState("MidiMixLua", "spacers", "", true)   -- forget the saved GUID list: it may hit a same-GUID copy
     return
   end
-  pcall(function()
-    for g in pairs(S.tinted) do restore_color(g, true) end
-    remove_marker("top", old)
-    remove_marker("bottom", old)
-    for _, tr in pairs(S.sp_owned) do
-      set_info(tr, "I_SPACER", 0)
-      if info(tr, "I_SPACER") == 0 then tag_set(tr, "midimix_spacer", "") end   -- write did not take: the tag cleans it later
+  local changed = false
+  local function check_ref(tr)
+    if open == nil then return tr end
+    -- refind proves ownership by enumerating the old project's own track list;
+    -- a further ValidatePtr2 would break hosts that answer only for the current project
+    return refind(old, tr)
+  end
+  for g, t in pairs(S.tinted) do
+    pcall(function()
+      local tr = check_ref(t.tr)
+      if tr and restore_color(g, tr) then changed = true end
+    end)
+  end
+  for _, which in ipairs({ "top", "bottom" }) do
+    local m = S.markers[which]
+    if m then
+      pcall(function()
+        local tr = check_ref(m.tr)
+        if tr and remove_marker(which, old, tr) then changed = true end
+      end)
     end
-    R.SetExtState("MidiMixLua", "spacers", "", true)   -- cleaned properly: forget the saved GUID list
-    if R.MarkProjectDirty then pcall(R.MarkProjectDirty, old) end
-  end)
+  end
+  for _, tr in pairs(S.sp_owned) do
+    pcall(function()
+      local t = check_ref(tr)
+      if not t then return end
+      set_info(t, "I_SPACER", 0)
+      if info(t, "I_SPACER") == 0 then tag_set(t, "midimix_spacer", ""); changed = true end   -- write did not take: the tag cleans it later
+    end)
+  end
+  R.SetExtState("MidiMixLua", "spacers", "", true)   -- cleaned properly: forget the saved GUID list
+  if changed and R.MarkProjectDirty then pcall(R.MarkProjectDirty, old) end
   S.markers, S.tinted, S.sp_owned = {}, {}, {}
 end
 

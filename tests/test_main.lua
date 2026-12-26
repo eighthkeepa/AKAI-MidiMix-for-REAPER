@@ -2903,5 +2903,123 @@ test("R2/C: повтор позиции не пишет; Solo + фейдер п�
   no_errors(st); no_errors(st2)
 end)
 
+---------------------------------------------------------------------------
+-- R2/D: смена вкладки — удержания сброшены, dirty по делу, ссылки проверены
+---------------------------------------------------------------------------
+test("R2/D: зажатый Solo из A не солирует B", function()
+  local st = setup({ tracks = 10, validate_ptr = true })
+  st.note_on(SOLO); st.run(0.06)
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.4)
+  st.note_off(SOLO); st.run(0.2)
+  for i = 1, 10 do check((st.tracks[i].I_SOLO or 0) == 0, "полоса T" .. i .. " в соло из A") end
+  no_errors(st)
+end)
+
+test("R2/D: зажатый Bank Right из A не листает банк в B", function()
+  local st = setup({ tracks = 20, validate_ptr = true })
+  st.note_on(BR); st.run(0.09)
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.4)
+  st.note_off(BR); st.run(0.2)
+  check(st.mixer_scroll == nil, "банк уехал при отпускании Bank Right из A")
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "первая полоса в B не T1")
+  no_errors(st)
+end)
+
+test("R2/D: зажатый Rec из A: Send All в B — обычный тап", function()
+  local st = setup({ tracks = 12, validate_ptr = true, cfg = "return { send_all_note = 28, track_sends = true }",
+    before = function(s)
+      s.add_send(s.tracks[2], s.tracks[9], 1); s.add_send(s.tracks[2], s.tracks[10], 1)
+    end })
+  st.note_on(REC[2]); st.run(0.06)
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.4)
+  press(st, SENDALL); st.run(0.5)
+  st.note_off(REC[2]); st.run(0.1)
+  local A2 = st.find_project("proj").tracks[2]
+  check(A2.I_RECARM == 0, "Rec взвёл трек из A")
+  check(A2.sends[2].D_VOL == 1, "посыл переключился из A")
+  press(st, MUTE[1]); st.run(0.1)
+  check(st.tracks[2].B_MUTE == 0, "режим не переключился (тап не обычный)")
+  no_errors(st)
+end)
+
+test("R2/D: режим инструмент и пауза переживают смену вкладки", function()
+  local st = setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = 28 }" })
+  press(st, SENDALL); st.run(0.9)                     -- инструмент
+  st.note_on(SENDALL); st.run(1.3); st.note_off(SENDALL); st.run(0.2)   -- удержание: пауза
+  check(st.toggles[1234] == 0, "пауза не встала")
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.4)
+  check(st.toggles[1234] == 0, "пауза слетела при смене вкладки")
+  st.exit()
+  no_errors(st)
+end)
+
+test("R2/D: MarkProjectDirty по делу при уходе из A", function()
+  for _, hl in ipairs({ "none", "spacers", "color", "markers" }) do
+    local calls = {}
+    local st = setup({ tracks = 10, validate_ptr = true, spacer_works = true,
+      cfg = 'return { highlight = "' .. hl .. '" }' })
+    st.R.MarkProjectDirty = function(p) calls[#calls + 1] = tostring(p) end
+    st.switch_project("projB")
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.8)
+    local forA = 0
+    for _, p in ipairs(calls) do if p == "proj" then forA = forA + 1 end end
+    if hl == "none" then
+      check(forA == 0, hl .. ": MarkProjectDirty звался " .. forA .. " раз")
+    else
+      check(forA == 1, hl .. ": MarkProjectDirty для A " .. forA .. " раз(а)")
+    end
+    no_errors(st)
+  end
+end)
+
+test("R2/D: удалённый помеченный трек перед сменой вкладки не ломает уборку", function()
+  for _, hl in ipairs({ "spacers", "color", "markers" }) do
+    local orig = 0x1000000 | 200
+    local st = setup({ tracks = 10, validate_ptr = true, spacer_works = true,
+      cfg = 'return { highlight = "' .. hl .. '" }' })
+    local victim = st.tracks[1]
+    st.R.DeleteTrack(victim)
+    st.switch_project("projB")
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.8)
+    check(#st.violations == 0, hl .. ": обращения к удалённому треку")
+    local A = st.find_project("proj").tracks
+    local dirty = false
+    for _, t in ipairs(A) do
+      if t.I_SPACER == 1 or tagged(t, "midimix_spacer") or tagged(t, "midimix_origcolor") then dirty = true end
+      if t.name:find("^MidiMix") then dirty = true end
+    end
+    check(not dirty, hl .. ": в A остались следы после удаления трека")
+    no_errors(st)
+  end
+end)
+
+test("R2/D: ошибка записи у одного трека не мешает уборке остальных при уходе", function()
+  local st = setup({ tracks = 10, validate_ptr = true, spacer_works = true })
+  local bad = st.tracks[9]                            -- второй пробел банка
+  local prev = st.R.SetMediaTrackInfo_Value
+  st.R.SetMediaTrackInfo_Value = function(t, k, v)
+    if t == bad then error("simulated SetMediaTrackInfo_Value failure") end
+    return prev(t, k, v)
+  end
+  st.switch_project("projB")
+  for i = 1, 10 do st.add_track("B" .. i) end
+  st.run(0.8)
+  local A = st.find_project("proj").tracks
+  check(A[1].I_SPACER == 0 and not tagged(A[1], "midimix_spacer"), "первый пробел не убран при уходе")
+  check(#st.violations == 0, "обращения к проблемным трекам")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails

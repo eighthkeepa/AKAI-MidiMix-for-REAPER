@@ -24,15 +24,18 @@ end
 
 function valid(tr) return tr and (not R.ValidatePtr2 or R.ValidatePtr2(0, tr, "MediaTrack*")) end
 
-function remove_marker(which, proj)
+function remove_marker(which, proj, tr)
   local m = S.markers[which]
   S.markers[which] = nil
+  local target = tr or (m and m.tr)
   -- marker_deletable validates the pointer against the right project (proj or current)
-  if m and marker_deletable(m.tr, proj) then
-    R.DeleteTrack(m.tr)
+  if m and target and marker_deletable(target, proj) then
+    R.DeleteTrack(target)
     R.TrackList_AdjustWindows(false)
     S.sp_dirty = true
+    return true
   end
+  return false
 end
 
 -- May we delete this marker track? Only our own pristine empty ones: anything
@@ -127,13 +130,15 @@ function update_markers(now)
 end
 
 -- tint the tracks of the bank; the original colour is kept in the track (P_EXT) and restored
-function restore_color(g, loose)
+function restore_color(g, tr)
   local t = S.tinted[g]
   S.tinted[g] = nil
-  if not t or (not loose and not valid(t.tr)) then return end
-  if info(t.tr, "I_CUSTOMCOLOR") == t.set then set_info(t.tr, "I_CUSTOMCOLOR", t.orig) end  -- unless the user recoloured it meanwhile
-  tag_set(t.tr, "midimix_origcolor", "")
+  if not t or not tr then return false end
+  local wrote = false
+  if info(tr, "I_CUSTOMCOLOR") == t.set then set_info(tr, "I_CUSTOMCOLOR", t.orig); wrote = true end  -- unless the user recoloured it meanwhile
+  if tag_get(tr, "midimix_origcolor") then tag_set(tr, "midimix_origcolor", ""); wrote = true end
   R.TrackList_AdjustWindows(false)
+  return wrote
 end
 
 -- Which tracks are tinted right now. With "Fill animation" on and the
@@ -160,11 +165,13 @@ end
 
 function update_colors(now, forced)
   local want = forced or color_want(now)
-  for g in pairs(S.tinted) do if not want[g] then restore_color(g) end end
+  for g, t in pairs(S.tinted) do
+    if not want[g] and valid(t.tr) then restore_color(g, t.tr) end
+  end
   local col, a = CFG.marker_color, clamp(CFG.highlight_tint, 0, 1)
   for g, tr in pairs(want) do
     local t = S.tinted[g]
-    if t and (t.a ~= a or t.c1 ~= col[1] or t.c2 ~= col[2] or t.c3 ~= col[3]) then restore_color(g) end  -- strength or colour changed
+    if t and valid(t.tr) and (t.a ~= a or t.c1 ~= col[1] or t.c2 ~= col[2] or t.c3 ~= col[3]) then restore_color(g, t.tr) end  -- strength or colour changed
     if not S.tinted[g] then
       local orig = info(tr, "I_CUSTOMCOLOR")
       local r0, g0, b0 = 96, 96, 96                  -- tracks without their own colour: start from grey
