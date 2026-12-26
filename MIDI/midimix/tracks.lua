@@ -580,7 +580,6 @@ function reset_holds()
   S.bank_t = { [-1] = -100, [1] = -100 }
   S.sa_down, S.sa_trig, S.sa_t = false, false, -100
   S.master_touched = false
-  S.park = nil
   S.pending_page_at = nil
   S.last_tap = -100
   reset_picks()

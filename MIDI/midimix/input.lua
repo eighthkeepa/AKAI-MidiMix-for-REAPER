@@ -163,7 +163,10 @@ end
 -- SEND ALL WITHOUT ITS OWN NOTE: collect / classify / apply
 -- The device sends the positions of all controls as a "dump" of CCs; a real
 -- dump must change nothing, a plain Send All tap must fire once, and normal
--- movement must keep working with no extra latency.
+-- movement must keep working with no extra latency. A 1–2 CC head of a split
+-- dump is parked in the "lead" state: released on the first CC-less poll,
+-- unless it is structural (Solo held over a knob) or grows — then it waits
+-- for classification or the window, like a hold.
 ---------------------------------------------------------------------------
 BURST_HINT = 3   -- a tick with this many different CCs may be the start of a dump
 
@@ -189,9 +192,29 @@ local function tick_ccs(evs)
   return out
 end
 
-local function all_repeats(ccs, seen)
-  for _, cc in ipairs(ccs) do if not seen[cc] then return false end end
-  return true
+local function repeated_cc(evs)           -- a CC number occurs 2+ times in the tick
+  local n = {}
+  for _, e in ipairs(evs) do
+    if e.t == 0xB0 then
+      if n[e.a] then return true end
+      n[e.a] = true
+    end
+  end
+  return false
+end
+
+-- Solo notes buffered in lead count: not applied yet
+function lead_structural()
+  local solo = S.solo_held
+  for _, e in ipairs(S.burst.buf) do
+    if e.t == 0xB0 then
+      if solo then
+        local c = cc_of[e.a]; local k = c and c.kind
+        if k == "mid" or (S.mode == "instrument" and (k == "top" or k == "bot")) then return true end
+      end
+    elseif note_of[e.a] and note_of[e.a].kind == "solo" then solo = e.t == 0x90 and e.b > 0 end
+  end
+  return false
 end
 
 -- the CC event that completes the dump count (modifiers are read there, in event order)
@@ -239,11 +262,34 @@ function classify_burst(evs, now)
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
         plan.skip = true
         return plan
+      elseif nd > 0 and not repeated_cc(evs) then    -- 1–2 CCs, no continuation inside the tick
+        b.st = "lead"                                -- parked until the first CC-less poll
+        b.t0 = now
+        b.seen = {}
+        b.n = nd
+        for _, cc in ipairs(ccs) do b.seen[cc] = true end
+        b.buf = {}
+        for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+        plan.skip = true
+        return plan
       end
       plan.live = true
       return plan
-    elseif b.st == "hold" then
-      if nd == 0 then                                -- a tick without CCs does not end a hold: keep its notes
+    elseif b.st == "hold" or b.st == "lead" then
+      if nd == 0 then                                -- a tick without CCs: a hold keeps its notes,
+        -- a lead is released here unless it is structural (or the window is over);
+        -- a Solo release in this very tick completes the modifier gesture: the
+        -- buffered knob action runs first, with Solo still held
+        if b.st == "lead" then
+          local solo_release = false
+          for _, e in ipairs(evs) do
+            local n = note_of[e.a]
+            if n and n.kind == "solo" and e.t == 0x80 then solo_release = true end
+          end
+          if solo_release or not lead_structural() or now - b.t0 > CFG.burst_window then
+            plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
+          end
+        end
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
         plan.skip = true
         return plan
@@ -280,13 +326,16 @@ function classify_burst(evs, now)
         plan.live = true
         return plan
       end                                            -- else: still growing, keep buffering
+      if b.st == "lead" and b.n >= BURST_HINT then b.st = "hold" end
       for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
       plan.skip = true
       return plan
     end
     -- tail: the window after a recognized dump; a tick without CCs does not
     -- end it, only the timeout (extended only by newly absorbed CCs) does
-    if now > b["until"] or (nd >= BURST_HINT and all_repeats(ccs, b.seen)) then
+    local reps = {}
+    for _, cc in ipairs(ccs) do if b.seen[cc] then reps[#reps + 1] = cc end end
+    if now > b["until"] or #reps >= BURST_HINT then
       b.st = "idle"                                  -- expired / a new dump or a new sequence
       b.seen = {}
       b.n = 0
@@ -303,56 +352,25 @@ function classify_burst(evs, now)
         if not b.seen[cc] then b.seen[cc] = true; b.n = b.n + 1; plan.drop[cc] = true; absorbed = true end
       end
       if absorbed then b["until"] = now + CFG.burst_window end
+      if #reps == 0 or repeated_cc(evs) then return plan end
+      -- 1–2 already-seen CCs, no in-tick repeats: the user is moving a dumped
+      -- control — lead until confirmed (this ends the tail)
+      b.st = "lead"
+      b.t0 = now
+      b.seen = {}
+      b.n = #reps
+      for _, cc in ipairs(reps) do b.seen[cc] = true end
+      b.buf = {}
+      for _, e in ipairs(evs) do
+        if e.t == 0xB0 and plan.drop[e.a] then S.phys[e.a] = e.b
+        else b.buf[#b.buf + 1] = e end
+      end
+      plan.skip = true
       return plan
     end
   end
   plan.live = true
   return plan
-end
-
----------------------------------------------------------------------------
--- PARKED STRUCTURAL ACTIONS
--- A 1–2 CC head of a split dump must not run unbind or pan-mode switches
--- right away: they are parked and executed only after the tick stops looking
--- like the head of a dump (or the park expires).
----------------------------------------------------------------------------
-function park_action(a, cc, now)
-  local p = S.park
-  if not p then p = { t0 = now, seen = {}, acts = {} }; S.park = p end
-  p.seen[cc] = true
-  p.acts[#p.acts + 1] = a
-end
-
--- the parked actions really happened
-function park_run()
-  local p = S.park
-  S.park = nil
-  if not p then return end
-  for _, a in ipairs(p.acts) do
-    if a.kind == "unbind" then
-      clear_bind(a.bk)
-    elseif a.kind == "panmode" then
-      if CFG.allow_panmode_change and tr_ok(a.tr) then set_info(a.tr, "I_PANMODE", 5) end
-    end
-  end
-end
-
--- Decides the fate of the parked actions for this tick. Called right after
--- classify_burst, before the events are applied.
-function resolve_park(plan, decoded, now)
-  local p = S.park
-  if not p then return end
-  if plan.fire_at then S.park = nil; return end     -- it was a dump head after all
-  if S.burst.st == "hold" then
-    if plan.replay then park_run() end              -- the hold turned out to be movement
-    return                                          -- else keep waiting
-  end
-  local new = false
-  for _, e in ipairs(decoded) do
-    if e.t == 0xB0 and not p.seen[e.a] then p.seen[e.a] = true; new = true end
-  end
-  if new and now - p.t0 <= CFG.burst_window then return end   -- still looks like a dump head
-  park_run()                                        -- no CCs, only repeats, or the window is over
 end
 
 -- one decoded MIDI event through the normal path; dropped CCs only move S.phys
@@ -381,8 +399,8 @@ function on_cc(cc, val, now)
 
   if S.mode == "instrument" and (c.kind == "top" or c.kind == "mid" or c.kind == "bot") then
     local bk = c.kind .. c.strip
-    if S.solo_held then                       -- Solo + knob: forget this binding (parked, not yet executed)
-      park_action({ kind = "unbind", bk = bk }, cc, now)
+    if S.solo_held then                       -- Solo + knob: forget this binding
+      clear_bind(bk)
       S.solo_used = true
       return
     end
@@ -400,8 +418,7 @@ function on_cc(cc, val, now)
 
   if c.kind == "mid" and S.solo_held then
     -- Solo + middle knob: switch the track to stereo pan (only when the user allowed it)
-    if not CFG.allow_panmode_change then panmode_change_off() end
-    park_action({ kind = "panmode", tr = tr }, cc, now)
+    if not CFG.allow_panmode_change then panmode_change_off() elseif tr_ok(tr) then set_info(tr, "I_PANMODE", 5) end
     S.solo_used = true
     S.picked[key] = nil
     return
@@ -480,13 +497,11 @@ function poll_midi(now)
   end
 
   if CFG.send_all_note then          -- Send All sends its own note: no dump detection needed
-    resolve_park({ drop = {} }, decoded, now)   -- parks still resolve by the normal rules
     for _, e in ipairs(decoded) do midi_apply(e, now) end
     return
   end
   local plan = classify_burst(decoded, now)
-  resolve_park(plan, decoded, now)         -- parked structural actions: run or keep waiting
-  if plan.skip then return end             -- ambiguous start: held, nothing applied yet
+  if plan.skip then return end             -- ambiguous start or lead: held, nothing applied yet
   if plan.replay then                      -- modifier notes pressed before the first buffered CC
     for _, e in ipairs(plan.replay) do midi_apply(e, now) end
   end
