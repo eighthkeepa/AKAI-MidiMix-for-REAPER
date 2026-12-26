@@ -37,27 +37,28 @@ end
 
 -- May we delete this marker track? Only our own pristine empty ones: anything
 -- the user has put on it (items, FX, sends, ...) or changed makes it theirs.
-function marker_deletable(tr, proj)
+function marker_check(tr, proj)
   if R.ValidatePtr2 and not R.ValidatePtr2(proj or 0, tr, "MediaTrack*") then return false end
   if not tag_get(tr, "midimix_marker") then return false end
   local g = tag_get(tr, "midimix_marker_guid")
   if g and g ~= guid(tr) then return false end     -- an inherited label on a copy
   local _, name = R.GetTrackName(tr, "")
   if name ~= "MidiMix \u{25BC}" and name ~= "MidiMix \u{25B2}" then return false end
-  local counts = {
-    safe(R.CountTrackMediaItems, tr),
-    safe(R.TrackFX_GetCount, tr),
-    safe(R.TrackFX_GetRecCount, tr),               -- input FX
-    safe(R.GetTrackNumSends, tr, 0),
-    safe(R.GetTrackNumSends, tr, -1),
-    safe(R.GetTrackNumSends, tr, 1),
-    safe(R.CountTrackEnvelopes, tr),
-  }
-  for _, v in ipairs(counts) do
-    if not v or v ~= 0 then return false end       -- a safe() failure counts as "not ours"
-  end
+  -- only a confirmed zero passes: an API error counts as "not ours"
+  if safe(R.CountTrackMediaItems, tr) ~= 0 then return false end
+  if safe(R.TrackFX_GetCount, tr) ~= 0 then return false end
+  if safe(R.TrackFX_GetRecCount, tr) ~= 0 then return false end          -- input FX
+  if safe(R.GetTrackNumSends, tr, 0) ~= 0 then return false end
+  if safe(R.GetTrackNumSends, tr, -1) ~= 0 then return false end
+  if safe(R.GetTrackNumSends, tr, 1) ~= 0 then return false end
+  if safe(R.CountTrackEnvelopes, tr) ~= 0 then return false end
   if info(tr, "I_FOLDERDEPTH") ~= 0 then return false end
   return true
+end
+
+function marker_deletable(tr, proj)
+  local ok, res = pcall(marker_check, tr, proj)
+  return ok and res == true
 end
 
 function make_marker(which, idx, label)

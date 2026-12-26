@@ -2674,5 +2674,97 @@ test("I/9: аккорд Rec + Send All: посыл выбран, rec не взв
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- R2/B: ошибка API при подсчёте содержимого не разрешает удаление маркера
+---------------------------------------------------------------------------
+local COUNTERS = { "CountTrackMediaItems", "TrackFX_GetCount", "TrackFX_GetRecCount", "GetTrackNumSends", "CountTrackEnvelopes" }
+local function fail_for(st, fn, victim)
+  local prev = st.R[fn]
+  st.R[fn] = function(x, ...)
+    if x == victim then error("simulated " .. fn .. " failure") end
+    return prev(x, ...)
+  end
+end
+
+for _, fn in ipairs(COUNTERS) do
+  -- выход: маркер с «падающим» счётчиком остаётся, нетронутый удаляется
+  test("R2/B: " .. fn .. " падает для маркера — дорожка остаётся при выходе", function()
+    local st = setup({ tracks = 12, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+    local mk = st.tracks[1]
+    fail_for(st, fn, mk)
+    st.exit()
+    local kept = false
+    for _, t in ipairs(st.tracks) do if t == mk then kept = true end end
+    check(kept, "маркер с падающим " .. fn .. " удалён при выходе")
+    check(#st.tracks == 13, "нетронутый маркер не удалён при выходе (" .. #st.tracks .. ")")
+    no_errors(st)
+  end)
+  -- старт: помеченный «падающий» маркер с FX остаётся, чистый удаляется
+  test("R2/B: " .. fn .. " падает для маркера — дорожка остаётся при старте", function()
+    local bad, pristine
+    local st = setup({ tracks = 10, spacer_works = true, before = function(s)
+      bad = s.add_track("MidiMix \u{25BC}")
+      bad.strs = { ["P_EXT:midimix_marker"] = "1" }
+      bad.fxlist = { { guid = "{USER_FX}", name = "User FX", params = {} } }
+      pristine = s.add_track("MidiMix \u{25B2}")
+      pristine.strs = { ["P_EXT:midimix_marker"] = "1" }
+      fail_for(s, fn, bad)
+    end })
+    local kept, gone = false, true
+    for _, t in ipairs(st.tracks) do
+      if t == bad then kept = true end
+      if t == pristine then gone = false end
+    end
+    check(kept, "падающий " .. fn .. ": помеченный маркер с FX удалён при старте")
+    check(gone, "падающий " .. fn .. ": чистый маркер остался при старте")
+    no_errors(st)
+  end)
+  -- смена банка
+  test("R2/B: " .. fn .. " падает для маркера — дорожка остаётся при смене банка", function()
+    local st = setup({ tracks = 12, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+    local mk = st.tracks[1]
+    fail_for(st, fn, mk)
+    press(st, BR)
+    st.run(1.2)
+    local kept = false
+    for _, t in ipairs(st.tracks) do if t == mk then kept = true end end
+    check(kept, "маркер с падающим " .. fn .. " удалён при смене банка")
+    check(#st.tracks == 15, "новых маркеров нет или лишние (" .. #st.tracks .. ")")
+    no_errors(st)
+  end)
+  -- смена вкладки проекта
+  test("R2/B: " .. fn .. " падает для маркера — дорожка остаётся при смене вкладки", function()
+    local st = setup({ tracks = 12, validate_ptr = true, spacer_works = true, cfg = "return { highlight = 'markers' }" })
+    local A = st.tracks
+    local mk = A[1]
+    fail_for(st, fn, mk)
+    st.switch_project("projB")
+    for i = 1, 10 do st.add_track("B" .. i) end
+    st.run(0.8)
+    local kept = false
+    for _, t in ipairs(A) do if t == mk then kept = true end end
+    check(kept, "маркер с падающим " .. fn .. " удалён при смене вкладки")
+    check(#st.tracks == 12, "в B маркеров не ровно два (" .. #st.tracks .. ")")
+    check(#st.violations == 0, "обращения к закрытому проекту")
+    no_errors(st)
+  end)
+end
+
+test("R2/B: ошибка записи у одного трека не мешает чистке других пробелов", function()
+  local bad, good
+  local st = setup({ tracks = 6, spacer_works = true, before = function(s)
+    bad = s.add_track("StaleBad"); bad.I_SPACER = 1; bad.strs = { ["P_EXT:midimix_spacer"] = "1" }
+    good = s.add_track("StaleGood"); good.I_SPACER = 1; good.strs = { ["P_EXT:midimix_spacer"] = "1" }
+    local prev = s.R.SetMediaTrackInfo_Value
+    s.R.SetMediaTrackInfo_Value = function(t, k, v)
+      if t == bad then error("simulated SetMediaTrackInfo_Value failure") end
+      return prev(t, k, v)
+    end
+  end })
+  check(bad.I_SPACER == 1 and tagged(bad, "midimix_spacer"), "падающий трек должен остаться помеченным")
+  check(good.I_SPACER == 0 and not tagged(good, "midimix_spacer"), "второй помеченный пробел не почищен")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails

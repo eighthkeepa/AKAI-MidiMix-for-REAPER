@@ -290,17 +290,20 @@ function tag_set(tr, key, v)
 end
 
 function cleanup_stale_spacers()
-  -- anything we marked in the project earlier (crash, forced stop) is removed first
+  -- anything we marked in the project earlier (crash, forced stop) is removed first;
+  -- one failing track must not stop the rest
   for i = R.CountTracks(0) - 1, 0, -1 do
     local tr = R.GetTrack(0, i)
-    local oc = tag_get(tr, "midimix_origcolor")
-    if oc then set_info(tr, "I_CUSTOMCOLOR", tonumber(oc) or 0); tag_set(tr, "midimix_origcolor", "") end
-    if tag_get(tr, "midimix_marker") then
-      if marker_deletable(tr) then R.DeleteTrack(tr) end
-    elseif tag_get(tr, "midimix_spacer") then
-      set_info(tr, "I_SPACER", 0)
-      tag_set(tr, "midimix_spacer", "")
-    end
+    pcall(function()
+      local oc = tag_get(tr, "midimix_origcolor")
+      if oc then set_info(tr, "I_CUSTOMCOLOR", tonumber(oc) or 0); tag_set(tr, "midimix_origcolor", "") end
+      if tag_get(tr, "midimix_marker") then
+        if marker_deletable(tr) then R.DeleteTrack(tr) end
+      elseif tag_get(tr, "midimix_spacer") then
+        set_info(tr, "I_SPACER", 0)
+        tag_set(tr, "midimix_spacer", "")
+      end
+    end)
   end
   local saved = R.GetExtState("MidiMixLua", "spacers")
   if saved and saved ~= "" then
