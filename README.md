@@ -36,7 +36,7 @@ Open **Options → Show REAPER resource path** and go to `Scripts`. Copy `AKAI M
 
 Try moving a fader slowly. It takes control when it reaches the track’s current level. This is called **soft takeover**. It keeps the volume from jumping when you switch banks or move a fader with the mouse.
 
-> **Buttons or LEDs behaving unexpectedly?** Install and run the separate **AKAI MidiMix probe** package, or load `AKAI MidiMix probe.lua` from `MIDI/`. It lights the LEDs in sequence and shows incoming notes and CC messages. This is useful if you’ve changed the factory mapping.
+> **Buttons or LEDs behaving unexpectedly?** Install and run the separate **AKAI MidiMix probe** package, or load `AKAI MidiMix probe.lua` from `MIDI/`. It lights the LEDs in sequence and shows incoming notes and CC messages. This is useful if you’ve changed the factory mapping. The probe first watches the MIDI ports for 30 seconds (unplug and replug test); the LED test starts after that.
 
 ## Mixer controls
 
@@ -101,7 +101,7 @@ Under **Settings → Window**, choose Classic for horizontal bars or MPC 2.0 for
 - Track colors, folder groups, send destinations and the master strip mirror your project. Hover over a control for a hint or open **Help** for shortcuts.
 - The script recognizes audio tracks, instruments, buses, VCAs, folders and separators. Click a strip’s header to correct its type. Separators take up an inactive strip unless you enable *Skip separator tracks*.
 
-> **Closing the window with × leaves the script running.** To stop it, click **Close script** before closing the window, or terminate the running script from the action list.
+> **Closing the window with × stops the script**, the same way **Close script** does: the LEDs go out and the bank highlighting is removed. To switch the controller off for a while, click **Pause** in the window instead.
 
 ### Bank highlighting and LEDs
 
