@@ -1823,12 +1823,12 @@ test("Send All дамп: Learn не взводится и привязку не 
   no_errors(st)
 end)
 
-test("обычная ручка работает сразу после дампа (1 тик и 4 тика, измерено: 2 тика)", function()
+test("обычная ручка работает сразу после дампа (1 тик и 4 тика; микшерный CC: 6-7 опросов, K1 п.5)", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   b_dump_tick(st); st.tick()                             -- дамп обработан
   st.cc(FADER[1], 100); st.tick()                        -- голова уходит в lead (микшер: до окна)
   st.run(0.24)                                           -- K1 п.5: окно
-  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (до окна)")
+  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (6-7 опросов, K1 п.5)")
   local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   for i = 1, 8 do st2.cc(FADER[i], 64) end; st2.tick(0.03)
   for i = 1, 8 do st2.cc(TOP[i], 64) end; st2.tick(0.03)
@@ -1837,16 +1837,16 @@ test("обычная ручка работает сразу после дамп�
   st2.tick()
   st2.cc(FADER[1], 100); st2.tick()
   st2.run(0.24)                                          -- K1 п.5: окно
-  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает")
+  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает (6-7 опросов, K1 п.5)")
   no_errors(st)
 end)
 
-test("задержка: одиночный CC и непрерывный поток применяются без окна", function()
+test("задержка: одиночный CC и непрерывный поток применяются без окна (K1 п.5: микшерный CC 6-7 опросов)", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   st.cc(BOT[1], 70); st.run(0.1)
   st.cc(BOT[1], 40); st.tick()                           -- голова уходит в lead
-  st.tick()                                              -- lead выпускается (измерено: 2 тика)
-  check(st.tracks[1].D_PAN < 0, "одиночный CC применён без окна (2 тика)")
+  st.run(0.21)                                           -- K1 п.5: окно
+  check(st.tracks[1].D_PAN < 0, "одиночный CC применён без окна (6-7 опросов, K1 п.5)")
   for i = 1, 10 do st.cc(BOT[1], math.max(0, 40 - i * 4)); st.tick() end
   check(st.tracks[1].D_PAN < -0.9, "поток 10 тиков применён без задержки (" .. tostring(st.tracks[1].D_PAN) .. ")")
   no_errors(st)
@@ -2902,8 +2902,8 @@ test("R2/C: повтор позиции не пишет; Solo + фейдер п�
   st2.cc(FADER[1], zero); st2.run(0.1)              -- подхват
   st2.note_on(SOLO); st2.run(0.06)
   st2.cc(FADER[1], zero + 10); st2.tick()
-  st2.tick()                                             -- lead выпускается (измерено: 2 тика, неSolo)
-  check(st2.tracks[1].D_VOL > 1, "фейдер с Solo применён без окна (2 тика)")
+  st2.tick()                                             -- lead выпускается на первом опросе без CC (быстрый класс, неSolo)
+  check(st2.tracks[1].D_VOL > 1, "фейдер с Solo применён без окна (быстрый класс)")
   no_errors(st); no_errors(st2)
 end)
 
@@ -3513,6 +3513,16 @@ for _, gap in ipairs({ 0, 1 }) do
 end
 
 -- R4/G: пустые тики 2–4, повороты, голова 2 CC, фейдер/мастер — через mixer_setup
+for first = 1, 33 do
+  test("R4/G: head-1 gap-1 поворот " .. first, function()
+    local st = mixer_setup()
+    local w0 = #st.writes
+    dump_split(st, rot_order(first), 1, 1)
+    st.run(0.3)
+    assert_clean_dump(st, w0, "head-1 gap-1")
+    no_errors(st)
+  end)
+end
 for _, gap in ipairs({ 2, 3, 4 }) do
   for _, first in ipairs({ 1, 17, 33 }) do
     test("R4/G: head-1 gap-" .. gap .. " поворот " .. first, function()
@@ -3564,6 +3574,8 @@ test("R4/G: фейдер-голова в инструменте с пустым 
   dump_split(st, order, 1, 1)
   st.run(0.3)
   check(fxwrites(st) == 0, "инструмент: голова-фейдер писала параметр")
+  check(mix_writes(st, w0) == 0, "инструмент: голова-фейдер писала громкость (" .. mix_writes(st, w0) .. ")")
+  check(near(st.tracks[1].D_VOL, 1), "инструмент: голова-фейдер сдвинулась (" .. tostring(st.tracks[1].D_VOL) .. ")")
   check(st.projext["MidiMixLua/bind_top1"] ~= nil, "привязка снята")
   no_errors(st)
 end)
@@ -3648,11 +3660,13 @@ test("R4/E: голова дампа на движущемся CC с тем же 
   local st = mixer_setup()
   for i = 1, 4 do st.cc(FADER[1], 78 + 3 * i); st.tick(0.03) end   -- CC 19 движется
   st.cc(FADER[1], 78 + 12); st.tick(0.03)            -- голова с тем же значением
+  local w_head = #st.writes
   st.tick(0.03)                                      -- пустой тик (подтверждён — но значение то же)
+  check(mix_writes(st, w_head) == 0, ("голова с тем же значением писала (%d)"):format(mix_writes(st, w_head)))
   for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] then st.cc(cc, 30) end end
   st.tick(0.03)
   st.run(0.3)
-  check(mix_writes(st, 0) >= 0 and near(st.tracks[1].D_VOL, 10 ^ (12 / 20) * ((78 + 12) / 127) ^ 3, 1e-3),
+  check(near(st.tracks[1].D_VOL, 10 ^ (12 / 20) * ((78 + 12) / 127) ^ 3, 1e-3),
     "значение изменилось: " .. tostring(st.tracks[1].D_VOL))
   no_errors(st)
 end)
