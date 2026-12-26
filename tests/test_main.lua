@@ -92,9 +92,9 @@ test("фейдер: подхват, потом управление", function()
   st.cc(FADER[1], math.floor(zero) + 10); st.run(0.1)
   check(st.tracks[1].D_VOL ~= 1, "перешли значение: подхват сработал")
   local v1 = st.tracks[1].D_VOL
-  st.cc(FADER[1], 40); st.run(0.1)
+  st.cc(FADER[1], 40); st.run(0.21)                    -- K1 п.5: микшерный CC применяется к окну
   check(st.tracks[1].D_VOL < v1, "дальше управляет")
-  st.cc(FADER[1], 0); st.run(0.1)
+  st.cc(FADER[1], 0); st.run(0.21)                     -- K1 п.5
   check(st.tracks[1].D_VOL == 0, "нижний край = тишина")
   no_errors(st)
 end)
@@ -1826,9 +1826,9 @@ end)
 test("обычная ручка работает сразу после дампа (1 тик и 4 тика, измерено: 2 тика)", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   b_dump_tick(st); st.tick()                             -- дамп обработан
-  st.cc(FADER[1], 100); st.tick()                        -- голова уходит в lead
-  st.tick()                                              -- первый тик без CC: lead выпускается
-  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (2 тика)")
+  st.cc(FADER[1], 100); st.tick()                        -- голова уходит в lead (микшер: до окна)
+  st.run(0.24)                                           -- K1 п.5: окно
+  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (до окна)")
   local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   for i = 1, 8 do st2.cc(FADER[i], 64) end; st2.tick(0.03)
   for i = 1, 8 do st2.cc(TOP[i], 64) end; st2.tick(0.03)
@@ -1836,7 +1836,7 @@ test("обычная ручка работает сразу после дамп�
   for i = 1, 8 do st2.cc(BOT[i], 64) end; st2.cc(62, 64); st2.tick(0.03)
   st2.tick()
   st2.cc(FADER[1], 100); st2.tick()
-  st2.tick()                                             -- lead выпускается (измерено: 2 тика)
+  st2.run(0.24)                                          -- K1 п.5: окно
   check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает")
   no_errors(st)
 end)
@@ -2802,7 +2802,7 @@ local function split_case(name, splits, rel, picked)
     local zero = math.floor(step_for_gain(1))
     local vals, order
     if picked then
-      st.cc(FADER[1], zero); st.run(0.1)            -- фейдер 1 подхвачен на zero
+      st.cc(FADER[1], zero); st.run(0.21)           -- K1 п.8: подхват применяется к окну
       v_picked = st.tracks[1].D_VOL
       vals = { [FADER[1]] = zero }
       order = { FADER[1] }
@@ -2833,7 +2833,7 @@ test("R2/C: расщепление 1+1+31, голова — выбранный �
   local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
   b_dump_tick(st); st.run(0.9)
   local zero = math.floor(step_for_gain(1))
-  st.cc(FADER[1], zero); st.run(0.1)
+  st.cc(FADER[1], zero); st.run(0.21)                 -- K1 п.8: подхват применяется к окну
   local vals = { [FADER[1]] = zero }
   local order = { FADER[1], TOP[1] }
   for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] and cc ~= TOP[1] then order[#order + 1] = cc end end
@@ -2893,9 +2893,9 @@ end)
 
 test("R2/C: повтор позиции не пишет; Solo + фейдер применяется в свой тик", function()
   local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
-  st.cc(BOT[1], 64); st.run(0.06)                   -- подхват панорамы
+  st.cc(BOT[1], 64); st.run(0.21)                   -- K1 п.8: подхват панорамы применяется к окну
   local w0 = #st.writes
-  st.cc(BOT[1], 64); st.run(0.06)                   -- та же позиция
+  st.cc(BOT[1], 64); st.run(0.21)                   -- та же позиция
   check(#st.writes == w0, "повтор позиции писал (" .. (#st.writes - w0) .. ")")
   local st2 = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
   local zero = math.floor(step_for_gain(1))
@@ -3045,7 +3045,7 @@ test("R2/E: потеря только выхода физические поло
   st.cc(BOT[1], 64); st.run(0.06)                     -- подхват панорамы
   st.out_names = { "Other" }
   st.run(1.4)
-  st.cc(BOT[1], 20); st.run(0.1)
+  st.cc(BOT[1], 20); st.run(0.21)                   -- K1 п.5
   check(st.tracks[1].D_PAN < 0, "после потери выхода ручка перестала писать")
   st.out_names = { "Other", "MIDI Mix" }
   st.run(1.4)
@@ -3056,7 +3056,7 @@ test("R2/E: смена банка физические положения не �
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   st.cc(BOT[1], 64); st.run(0.06)                     -- подхват
   press(st, BR); st.run(0.3)                          -- банк на T9..T16
-  st.cc(BOT[1], 60); st.run(0.1)                      -- пересечение свежего положения T9
+  st.cc(BOT[1], 60); st.run(0.21)                     -- K1 п.5: пересечение свежего положения T9
   check(st.tracks[9].D_PAN ~= 0, "после смены банка нужен новый подхват (физ. положение потеряно)")
   no_errors(st)
 end)
@@ -3186,7 +3186,7 @@ end)
 test("R3/D1: выбранный фейдер с другим значением не пишется", function()
   local st = mixer_setup()
   local zero = math.floor(step_for_gain(1))
-  st.cc(FADER[1], zero + 1); st.run(0.1)             -- подхват на zero+1
+  st.cc(FADER[1], zero + 1); st.run(0.21)            -- K1 п.8: подхват на zero+1 применяется к окну
   local picked = st.tracks[1].D_VOL
   local w0 = #st.writes
   st.cc(FADER[1], HEADV.fader); st.tick(0.03)
@@ -3357,8 +3357,8 @@ test("R3/L: задержки по таблице", function()
   -- 1: одиночный CC — тик 2
   local st = mixer_setup()
   st.cc(FADER[1], 80)
-  local at = ticks_until(st, 6, function() return st.tracks[1].D_VOL ~= 1 end)
-  check(at <= 2, "одиночный CC применён на тике " .. at .. " (ожидается 2)")
+  local at = ticks_until(st, 10, function() return st.tracks[1].D_VOL ~= 1 end)
+  check(at >= 6 and at <= 7, "одиночный CC применён на тике " .. at .. " (K1 п.5: ожидается 6-7)")
   -- 2: пара ОДНОГО и того же CC в одном тике (repeated_cc -> live) — тик 1
   local st2 = mixer_setup()
   st2.cc(FADER[1], 80); st2.cc(FADER[1], 81)
@@ -3367,13 +3367,14 @@ test("R3/L: задержки по таблице", function()
   -- 2b: пара разных CC — голова, lead — тик 2
   local st2b = mixer_setup()
   st2b.cc(FADER[1], 80); st2b.cc(FADER[2], 80)
-  local at2b = ticks_until(st2b, 6, function() return st2b.tracks[1].D_VOL ~= 1 end)
-  check(at2b <= 2, "пара разных CC применена на тике " .. at2b .. " (ожидается 2)")
+  local at2b = ticks_until(st2b, 10, function() return st2b.tracks[1].D_VOL ~= 1 end)
+  check(at2b >= 6 and at2b <= 7, "пара разных CC (голова-2, микшер) применена на тике " .. at2b .. " (K1 п.5: 6-7)")
   -- 3: продолжение в следующем тике — тик 2
   local st3 = mixer_setup()
   st3.cc(FADER[1], 80); st3.tick(0.03)
+  st3.cc(FADER[1], 83); st3.tick(0.03)                 -- продолжение: предыдущий применяется здесь
   local at3 = ticks_until(st3, 6, function() return st3.tracks[1].D_VOL ~= 1 end)
-  check(at3 <= 2, "продолжение применено на тике " .. at3 .. " (ожидается 2)")
+  check(at3 <= 2, "продолжение применено на тике " .. at3 .. " (K1 п.7: ожидается 2)")
   -- 4: структурный одиночный CC (Solo + ручка в инструменте) — тик 7
   local st4 = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
   b_dump_tick(st4); st4.run(0.9)
@@ -3599,7 +3600,7 @@ test("R4/S: поток ручки в инструменте", function()
   local counts = {}
   for i = 1, 17 do
     local w = fxwrites(st)
-    if i <= 10 then st.cc(TOP[1], 64 + 3 * i) end
+    if i <= 10 then st.cc(TOP[1], i % 2 == 1 and 63 or 69) end   -- значения, пересекающие 0.5 каждый раз
     st.tick(0.03)
     counts[i] = fxwrites(st) - w
   end
@@ -3619,7 +3620,7 @@ test("R4/L: задержки по классам", function()
   -- ручка в инструменте: тик 2
   local st2 = gap_setup()
   b_dump_tick(st2); st2.run(0.9)
-  st2.cc(TOP[1], 64)
+  st2.cc(TOP[1], 63)                                 -- 63 подхватывается у параметра 0.5 (64 = физ. после дампа)
   local at2 = ticks_until(st2, 6, function() return st2.tracks[1].fxlist[1].params[1].val ~= 0.5 end)
   check(at2 == 2, "инструмент-ручка: запись на тике " .. at2 .. " (ожидается 2)")
   -- пара одного CC в одном тике: тик 1
@@ -3668,12 +3669,14 @@ end)
 test("R4/I: >=3 новых CC в тике после lead-продолжения — дамп распознан", function()
   local st = mixer_setup()
   st.cc(FADER[1], 80); st.tick(0.03)
-  st.cc(FADER[1], 83); st.tick(0.03)                 -- продолжение: lead подтверждён
+  st.cc(FADER[1], 83); st.tick(0.03)                 -- продолжение: lead подтверждён, [80] применён
+  local v0 = st.tracks[1].D_VOL
   local w0 = #st.writes
   for _, cc in ipairs(KIT_IDS) do st.cc(cc, 30) end  -- дамп (тело)
   st.tick(0.03)
   st.run(0.3)
-  assert_clean_dump(st, w0, "дамп после lead-продолжения")
+  check(mix_writes(st, w0) == 0, "дамп после lead-продолжения писал (" .. mix_writes(st, w0) .. ")")
+  check(near(st.tracks[1].D_VOL, v0, 1e-6), "значение изменилось после lead-продолжения")
   no_errors(st)
 end)
 
