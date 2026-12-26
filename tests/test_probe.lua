@@ -117,5 +117,24 @@ test("выход исчез во время монитора: тест диод�
   st.exit()
 end)
 
+test("отключённый посторонний порт не помечается как MIDI Mix", function()
+  local st = probe({ resource_path = "/tmp", in_names = { { name = "Other", ok = false }, "MIDI Mix" } })
+  st.run(31)                                          -- монитор закончился
+  st.terminate()
+  check(has(st, "MONITOR input  [0] present=false Other"), "строка отключённого порта не выведена")
+  check(both(st, "present=false", "<== MidiMix") == 0, "отключённый порт помечен как MidiMix")
+  check(has(st, "By name: input [1]"), "By name выбрал не тот вход")
+end)
+
+test("отключённый порт с именем MIDI Mix не выбирается и не помечается", function()
+  local st = probe({ resource_path = "/tmp", in_names = { { name = "MIDI Mix", ok = false }, "Other" } })
+  st.run(31)                                          -- монитор закончился, LED-тест пропущен
+  st.note_on(60); st.run(0.1); st.note_off(60); st.run(0.1)
+  st.terminate()
+  check(both(st, "present=false", "<== MidiMix") == 0, "отключённый MIDI Mix помечен как найденный")
+  check(has(st, "By name: input not found"), "By name нашёл отключённый порт")
+  check(has(st, "NOTE ON"), "события печатаются")
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails

@@ -136,8 +136,9 @@ local function monitor_tick(now)
       local ok, nm = name_of(i, "")
       snap[i] = {
         present = ok == true,
-        -- NOTE: `ok and ...` would give false ~= nil == true, so compare ok first
-        hit = (ok == true and nm and nm:lower():find(MATCH)) ~= nil,
+        -- NOTE: `ok and nm and nm:lower():find(MATCH)` yields false/false, and
+        -- `false ~= nil` is true — a disabled port would look like a hit
+        hit = ok == true and type(nm) == "string" and nm:lower():find(MATCH) ~= nil,
       }
       -- absent ports with an empty name carry no information: skip the noise
       if snap[i].present or (nm and nm ~= "") then
