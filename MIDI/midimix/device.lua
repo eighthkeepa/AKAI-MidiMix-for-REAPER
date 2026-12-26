@@ -67,6 +67,8 @@ function scan_devices(now)
     for i in pairs(S.in_idx) do if not old_in[i] then changed = true end end
     if changed then
       reset_holds()
+      S.phys = {}          -- physical positions are forgotten: a stale one would fake a pickup crossing
+      S.key_info = {}
       burst_reset()
       S.midi_flush = true
     end

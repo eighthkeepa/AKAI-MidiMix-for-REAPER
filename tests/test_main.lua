@@ -3021,5 +3021,51 @@ test("R2/D: ошибка записи у одного трека не мешае
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- R2/E: после переподключения физические положения забыты
+---------------------------------------------------------------------------
+test("R2/E: первое положение ручки после переподключения требует нового подхвата", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 30); st.run(0.3)
+  check(st.tracks[1].D_PAN == 0, "до отключения pan уехал")
+  unplug(st); replug(st)
+  st.cc(BOT[1], 110); st.run(0.3)
+  check(st.tracks[1].D_PAN == 0, "старое физическое положение пересекло и подхватило")
+  st.cc(BOT[1], 40); st.run(0.3)
+  check(st.tracks[1].D_PAN ~= 0, "свежая позиция не подхватывается")
+  no_errors(st)
+end)
+
+test("R2/E: потеря только выхода физические положения не сбрасывает", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 64); st.run(0.06)                     -- подхват панорамы
+  st.out_names = { "Other" }
+  st.run(1.4)
+  st.cc(BOT[1], 20); st.run(0.1)
+  check(st.tracks[1].D_PAN < 0, "после потери выхода ручка перестала писать")
+  st.out_names = { "Other", "MIDI Mix" }
+  st.run(1.4)
+  no_errors(st)
+end)
+
+test("R2/E: смена банка физические положения не сбрасывает", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 64); st.run(0.06)                     -- подхват
+  press(st, BR); st.run(0.3)                          -- банк на T9..T16
+  st.cc(BOT[1], 60); st.run(0.1)                      -- пересечение свежего положения T9
+  check(st.tracks[9].D_PAN ~= 0, "после смены банка нужен новый подхват (физ. положение потеряно)")
+  no_errors(st)
+end)
+
+test("R2/E: перемещение входа на другой индекс сбрасывает физические положения", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 30); st.run(0.3)
+  st.in_names = { "MIDI Mix", "MIDI Mix" }            -- тот же вход, другой индекс
+  st.run(1.4)
+  st.cc(BOT[1], 110); st.run(0.3)
+  check(st.tracks[1].D_PAN == 0, "старое физическое положение пережило смену индекса")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
