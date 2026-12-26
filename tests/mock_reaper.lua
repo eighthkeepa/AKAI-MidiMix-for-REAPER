@@ -94,6 +94,10 @@ function M.new(opts)
       st.violations[#st.violations + 1] = "track of a closed project (" .. tostring(t.mm_closed) .. ")"
       error("mock: track of a closed project", 0)
     end
+    if type(t) == "table" and t.mm_deleted then
+      st.violations[#st.violations + 1] = "access to a deleted track"
+      error("mock: track deleted", 0)
+    end
   end
   -- Журнал записей: каждое изменение состояния трека/плагина
   local function jw(fn, tr, k, v)
@@ -210,9 +214,10 @@ function M.new(opts)
     chk(t)
     jw("DeleteTrack", t)
     for _, p in ipairs(st.projects) do
-      for i, x in ipairs(p.tracks) do if x == t then table.remove(p.tracks, i) return end end
+      for i, x in ipairs(p.tracks) do if x == t then table.remove(p.tracks, i) t.mm_deleted = true return end end
     end
     st.remove_track(t)   -- нет в реестре (старые тесты): текущий список
+    t.mm_deleted = true
   end
   R.ColorToNative = function(r, g, b) return r | (g << 8) | (b << 16) end
   R.SetMediaTrackInfo_Value = function(t, k, v)
@@ -275,6 +280,7 @@ function M.new(opts)
     local v = src[sec .. "/" .. key]; return v and #v or 0, v or ""
   end
   R.SetProjExtState = function(proj, sec, key, v)
+    jw("SetProjExtState", nil, sec .. "/" .. key, v)
     ext_of(proj)[sec .. "/" .. key] = (v ~= "" and v or nil); return 0
   end
   R.SetOnlyTrackSelected = function(t)

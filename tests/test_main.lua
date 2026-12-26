@@ -1568,8 +1568,7 @@ test("смена вкладки проекта: маркер-треки не н�
   check(#A == 12 and marks(A) == 2, "в A два маркер-трека")
   for round = 1, 2 do
     st.switch_project("projB")
-    st.tracks = {}                                        -- B опустела, пока мы были в A
-    for i = 1, 10 do st.add_track("B" .. i) end
+    if round == 1 then for i = 1, 10 do st.add_track("B" .. i) end end
     st.run(0.1)
     check(#A == 10 and marks(A) == 0, "при уходе из A его маркеры убраны сразу (круг " .. round .. ")")
     st.run(0.4)                                           -- маркеры встают через 0,3 с после смены
@@ -1608,16 +1607,18 @@ end)
 
 test("смена вкладки проекта: помеченные остатки в новом текущем проекте убираются", function()
   local A, orig = {}, 0x1000000 | 255
-  local st = setup({ tracks = 6, validate_ptr = true, before = function(s)
-    A = s.tracks                                         -- проект A со следами прошлого запуска
+  local st = setup({ tracks = 0, validate_ptr = true, before = function(s)
+    s.switch_project("stale")                            -- проект A со следами прошлого запуска
+    for i = 1, 6 do s.add_track("T" .. i) end
+    A = s.find_project("stale").tracks
     local m = s.add_track("MidiMix \u{25BC}"); m.strs = { ["P_EXT:midimix_marker"] = "1" }
     A[2].I_SPACER = 1; A[2].strs = { ["P_EXT:midimix_spacer"] = "1" }
     A[3].I_CUSTOMCOLOR = 0x1000000 | 300; A[3].strs = { ["P_EXT:midimix_origcolor"] = tostring(orig) }
     A[4].I_SPACER = 1                                    -- чужой пробел, не трогаем
-    s.tracks = {}                                        -- скрипт стартует в чистом проекте B
+    s.switch_project("proj")                             -- скрипт стартует в чистом проекте B
     for i = 1, 6 do s.add_track("B" .. i) end
   end })
-  st.tracks = A; st.project = "stale"
+  st.switch_project("stale")
   st.run(0.5)
   local names = {}
   for _, t in ipairs(A) do names[#names + 1] = t.name end
