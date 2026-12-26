@@ -1823,13 +1823,12 @@ test("Send All дамп: Learn не взводится и привязку не 
   no_errors(st)
 end)
 
-test("обычная ручка работает сразу после дампа (1 тик и 4 тика; цепочка продолжений, K1 п.7, 2 тика)", function()
+test("обычная ручка работает сразу после дампа (1 тик и 4 тика; микшерный CC: 6-7 опросов, K1 п.5)", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
-  b_dump_tick(st); st.tick()                             -- дамп обработан: хвост
-  st.cc(FADER[1], 100); st.tick()                        -- повтор виденного CC: lead
-  st.cc(FADER[1], 104); st.tick()                        -- продолжение: [100] применена, [104] подтверждена
-  st.tick()                                              -- [104] применяется (2 тика от своей посылки)
-  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (цепочка продолжений, K1 п.7, 2 тика)")
+  b_dump_tick(st); st.tick()                             -- дамп обработан
+  st.cc(FADER[1], 100); st.tick()                        -- голова уходит в lead (микшер: до окна)
+  st.run(0.24)                                           -- K1 п.5: окно
+  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (6-7 опросов, K1 п.5)")
   local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   for i = 1, 8 do st2.cc(FADER[i], 64) end; st2.tick(0.03)
   for i = 1, 8 do st2.cc(TOP[i], 64) end; st2.tick(0.03)
@@ -1837,18 +1836,17 @@ test("обычная ручка работает сразу после дамп�
   for i = 1, 8 do st2.cc(BOT[i], 64) end; st2.cc(62, 64); st2.tick(0.03)
   st2.tick()
   st2.cc(FADER[1], 100); st2.tick()
-  st2.cc(FADER[1], 104); st2.tick()                      -- продолжение
-  st2.tick()                                             -- [104] применяется
-  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает (цепочка продолжений, K1 п.7)")
+  st2.run(0.24)                                          -- K1 п.5: окно
+  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает (6-7 опросов, K1 п.5)")
   no_errors(st)
 end)
 
-test("задержка: одиночный CC и непрерывный поток применяются без окна (K1 п.5: микшерный CC 6-7 опросов)", function()
+test("задержка: продолжение применяется через опрос (K1 п.7, 2 тика); поток — без окна", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
-  st.cc(BOT[1], 70); st.run(0.1)
-  st.cc(BOT[1], 40); st.tick()                           -- голова уходит в lead
-  st.run(0.21)                                           -- K1 п.5: окно
-  check(st.tracks[1].D_PAN < 0, "одиночный CC применён без окна (6-7 опросов, K1 п.5)")
+  st.cc(BOT[1], 70); st.run(0.1)                        -- первый CC ещё стоит в lead (3 опроса < окна)
+  st.cc(BOT[1], 40); st.tick()                           -- продолжение: [70] выпускается, [40] подтверждена
+  st.tick()                                              -- [40] применяется на первом опросе без CC (2 тика)
+  check(st.tracks[1].D_PAN < 0, "продолжение применено через опрос (2 тика, K1 п.7)")
   for i = 1, 10 do st.cc(BOT[1], math.max(0, 40 - i * 4)); st.tick() end
   check(st.tracks[1].D_PAN < -0.9, "поток 10 тиков применён без задержки (" .. tostring(st.tracks[1].D_PAN) .. ")")
   no_errors(st)
