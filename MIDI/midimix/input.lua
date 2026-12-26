@@ -164,14 +164,17 @@ end
 -- The device sends the positions of all controls as a "dump" of CCs; a real
 -- dump must change nothing, a plain Send All tap must fire once, and normal
 -- movement must keep working with no extra latency. A 1–2 CC head of a split
--- dump is parked in the "lead" state: released on the first CC-less poll,
--- unless it is structural (Solo held over a knob) or grows — then it waits
--- for classification or the window, like a hold.
+-- dump is parked in the "lead" state. It is released on the first CC-less poll
+-- only when it is confirmed as movement (a continuation inside burst_window) or
+-- when it is an instrument-mode knob (the fast class); structural leads wait
+-- for classification, everything else for the window, like a hold. A confirmed
+-- lead replays one message per poll: one poll of latency, no pairs.
 ---------------------------------------------------------------------------
 BURST_HINT = 3   -- a tick with this many different CCs may be the start of a dump
 
 function burst_reset()
   S.burst = { st = "idle", t0 = -100, seen = {}, buf = {}, n = 0, ["until"] = 0 }
+  S.moving = {}
 end
 
 -- A hold older than burst_window turns out to be movement: replay it in order.
@@ -201,6 +204,23 @@ local function repeated_cc(evs)           -- a CC number occurs 2+ times in the 
     end
   end
   return false
+end
+
+function lead_moving(ccs, now)                  -- every CC confirmed by a continuation inside burst_window
+  for _, cc in ipairs(ccs) do
+    local t = S.moving[cc]
+    if not t or now - t > CFG.burst_window then return false end
+  end
+  return true
+end
+
+function lead_fast(b)                           -- instrument-mode knobs: the class the release kit needs fast
+  if S.mode ~= "instrument" then return false end
+  for cc in pairs(b.seen) do
+    local c = cc_of[cc]; local k = c and c.kind
+    if not (k == "top" or k == "mid" or k == "bot") then return false end
+  end
+  return true
 end
 
 -- Solo notes buffered in lead count: not applied yet
@@ -263,13 +283,14 @@ function classify_burst(evs, now)
         plan.skip = true
         return plan
       elseif nd > 0 and not repeated_cc(evs) then    -- 1–2 CCs, no continuation inside the tick
-        b.st = "lead"                                -- parked until the first CC-less poll
-        b.t0 = now
+        b.st = "lead"                                -- parked until confirmed, the first CC-less
+        b.t0 = now                                   -- poll of a fast unconfirmed lead, or the window
         b.seen = {}
         b.n = nd
         for _, cc in ipairs(ccs) do b.seen[cc] = true end
         b.buf = {}
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+        b.confirmed = lead_moving(ccs, now)
         plan.skip = true
         return plan
       end
@@ -278,12 +299,29 @@ function classify_burst(evs, now)
     elseif b.st == "hold" or b.st == "lead" then
       if nd == 0 then                                -- a tick without CCs: a hold keeps its notes,
         -- a lead is released here unless it is structural (or the window is over)
-        if b.st == "lead" and (not lead_structural() or now - b.t0 > CFG.burst_window) then
+        if b.st == "lead" and (now - b.t0 > CFG.burst_window
+            or (not lead_structural() and (b.confirmed or lead_fast(b)))) then
           plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
         end
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
         plan.skip = true
         return plan
+      end
+      if b.st == "lead" then
+        local nnew, cont = 0, false
+        for _, cc in ipairs(ccs) do if not b.seen[cc] then nnew = nnew + 1 else cont = true end end
+        if nnew < BURST_HINT and (cont or repeated_cc(evs)) then     -- a buffered CC keeps moving: confirmed
+          for _, cc in ipairs(ccs) do if b.seen[cc] then S.moving[cc] = now end end
+          plan.replay = b.buf
+          if repeated_cc(evs) then b.buf = {}; b.st = "idle"; plan.live = true   -- pair inside one tick: live, as before
+          else                                                           -- one poll of latency, one message per poll
+            b.t0 = now; b.seen = {}; b.n = nd
+            for _, cc in ipairs(ccs) do b.seen[cc] = true end
+            b.buf = {}; for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+            b.confirmed = lead_moving(ccs, now); plan.skip = true
+          end
+          return plan
+        end
       end
       local grew = false
       for _, cc in ipairs(ccs) do
@@ -350,6 +388,7 @@ function classify_burst(evs, now)
       b.t0 = now
       b.seen = {}
       b.n = #reps
+      b.confirmed = lead_moving(reps, now)
       for _, cc in ipairs(reps) do b.seen[cc] = true end
       b.buf = {}
       for _, e in ipairs(evs) do
@@ -492,10 +531,10 @@ function poll_midi(now)
     return
   end
   local plan = classify_burst(decoded, now)
-  if plan.skip then return end             -- ambiguous start or lead: held, nothing applied yet
-  if plan.replay then                      -- modifier notes pressed before the first buffered CC
+  if plan.replay then                      -- buffered events (lead pipeline, pre-fire notes)
     for _, e in ipairs(plan.replay) do midi_apply(e, now) end
   end
+  if plan.skip then return end             -- ambiguous start or lead: nothing new applied yet
   if plan.fire_at == 0 then on_sendall_burst(now) end   -- the fire sees the modifier, and consumes its usage
   if plan.replay_post then                 -- notes that came after a buffered CC: the fire already used the modifier
     for _, e in ipairs(plan.replay_post) do midi_apply(e, now) end

@@ -234,7 +234,7 @@ S = {
   bank_t = { [-1] = 0, [1] = 0 },
   bank_down = { [-1] = false, [1] = false }, bank_used = { [-1] = false, [1] = false },
   sa_down = false, sa_t = 0, sa_trig = false,
-  burst = { st = "idle", t0 = -100, seen = {}, buf = {}, ["until"] = 0 }, midi_flush = false,
+  burst = { st = "idle", t0 = -100, seen = {}, buf = {}, ["until"] = 0 }, moving = {}, midi_flush = false,
   last_tap = -100, pending_page_at = nil,
   send_page = 1, page_count = 1, page_names = {}, flash_until = 0, flash_page = 1,
   tsend = {}, rec_held = nil, rec_tr = nil, rec_used = false, anim = nil,
