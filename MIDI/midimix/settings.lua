@@ -67,7 +67,7 @@ CFG = {
   --   tap = Mixer/Instrument mode, double tap = controller on/off; a hold is not detected.
   send_all_note = nil,
   burst_min = 20,              -- how many different CCs within burst_window count as a dump
-  burst_window = 0.15,         -- a suspicious start (3+ different CCs) is held this long since its LAST new CC; without growth it is then applied as normal movement
+  burst_window = 0.15,         -- a suspicious start (3+ different CCs) is held this long since its LAST new CC; without growth it is then applied as normal movement. A single unconfirmed CC (the possible head of a dump, any mode) is held the same time before it is applied
   double_tap_s = 0.5,
 
   -- Factory MidiMix layout (channel 1). Verify with the probe script.

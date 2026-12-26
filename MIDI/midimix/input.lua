@@ -164,11 +164,11 @@ end
 -- The device sends the positions of all controls as a "dump" of CCs; a real
 -- dump must change nothing, a plain Send All tap must fire once, and normal
 -- movement must keep working with no extra latency. A 1–2 CC head of a split
--- dump is parked in the "lead" state. It is released on the first CC-less poll
--- only when it is confirmed as movement (a continuation inside burst_window) or
--- when it is an instrument-mode knob (the fast class); structural leads wait
--- for classification, everything else for the window, like a hold. A confirmed
--- lead replays one message per poll: one poll of latency, no pairs.
+-- dump is parked in the "lead" state, in either mode. It is released on the
+-- first CC-less poll only when it is confirmed as movement (a continuation
+-- inside burst_window); every other lead waits for classification or for the
+-- window, like a hold, so no parameter is written before the dump is known. A
+-- confirmed lead replays one message per poll: one poll of latency, no pairs.
 ---------------------------------------------------------------------------
 BURST_HINT = 3   -- a tick with this many different CCs may be the start of a dump
 
@@ -210,15 +210,6 @@ function lead_moving(ccs, now)                  -- every CC confirmed by a conti
   for _, cc in ipairs(ccs) do
     local t = S.moving[cc]
     if not t or now - t > CFG.burst_window then return false end
-  end
-  return true
-end
-
-function lead_fast(b)                           -- instrument-mode knobs: the class the release kit needs fast
-  if S.mode ~= "instrument" then return false end
-  for cc in pairs(b.seen) do
-    local c = cc_of[cc]; local k = c and c.kind
-    if not (k == "top" or k == "mid" or k == "bot") then return false end
   end
   return true
 end
@@ -283,8 +274,8 @@ function classify_burst(evs, now)
         plan.skip = true
         return plan
       elseif nd > 0 and not repeated_cc(evs) then    -- 1–2 CCs, no continuation inside the tick
-        b.st = "lead"                                -- parked until confirmed, the first CC-less
-        b.t0 = now                                   -- poll of a fast unconfirmed lead, or the window
+        b.st = "lead"                                -- parked until confirmed by a continuation,
+        b.t0 = now                                   -- or until the window is over
         b.seen = {}
         b.n = nd
         for _, cc in ipairs(ccs) do b.seen[cc] = true end
@@ -298,9 +289,10 @@ function classify_burst(evs, now)
       return plan
     elseif b.st == "hold" or b.st == "lead" then
       if nd == 0 then                                -- a tick without CCs: a hold keeps its notes,
-        -- a lead is released here unless it is structural (or the window is over)
+        -- a lead is released here when it is confirmed movement (unless it is structural)
+        -- or the window is over
         if b.st == "lead" and (now - b.t0 > CFG.burst_window
-            or (not lead_structural() and (b.confirmed or lead_fast(b)))) then
+            or (not lead_structural() and b.confirmed)) then
           plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
         end
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
