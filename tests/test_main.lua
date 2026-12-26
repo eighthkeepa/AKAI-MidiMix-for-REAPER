@@ -3694,6 +3694,144 @@ test("R4/I: >=3 новых CC в тике после lead-продолжения
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- R5: голова дампа в инструменте не пишет FX до классификации
+-- (test_midimix_fx_gap.lua: Send All Instrument -> Mixer). Неподтверждённая голова из 1–2 CC
+-- ждёт классификации либо окна в любом режиме: быстрого класса больше нет (K1 п.9).
+---------------------------------------------------------------------------
+local function fx_gap_setup()                  -- 24 привязанные ручки на дорожке 1
+  return setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = nil, highlight = 'none' }",
+    before = function(s) bind24(s, 1) end })
+end
+-- инструментальный режим: дамп 33 CC со значением 30 (как в ките), затем ожидание переключения
+local function to_instrument(st)
+  for _, cc in ipairs(KIT_IDS) do st.cc(cc, 30) end
+  st.tick(0.03); st.run(0.66)
+end
+
+-- R5/G: 12 случаев кита (CC16 = 30/82, gap 0–1, split 1–3)
+test("R5/G: 12 случаев кита fx_gap", function()
+  for _, v in ipairs({ 30, 82 }) do
+    for gap = 0, 1 do
+      for split = 1, 3 do
+        local st = gap_setup()
+        to_instrument(st)
+        local tag = ("CC16=%d gap=%d split=%d+%d"):format(v, gap, split, 33 - split)
+        press(st, 1)
+        check(st.tracks[1].fxlist[1].window == true, tag .. " | Instrument не включился")
+        press(st, 1)
+        check(st.tracks[1].fxlist[1].params[1].val == 0.5, tag .. " | параметр тронут до дампа")
+        local w = #st.writes
+        for i, id in ipairs(KIT_IDS) do
+          st.cc(id, id == 16 and v or 30)
+          if i == split then
+            st.tick(0.03)
+            for _ = 1, gap do st.tick(0.03) end
+          end
+        end
+        local early = mix_writes(st, w)
+        st.tick(0.03); st.run(0.66)
+        local fxv = st.tracks[1].fxlist[1].params[1].val
+        local writes = mix_writes(st, w)
+        press(st, 1)
+        check(early == 0, tag .. " | early=" .. early .. ", first: " .. first_write(st, w))
+        check(writes == 0, tag .. " | writes=" .. writes)
+        check(fxv == 0.5, tag .. " | fx=" .. tostring(fxv))
+        check(st.tracks[1].B_MUTE == 1, tag .. " | Mixer=false")
+        no_errors(st)
+      end
+    end
+  end
+end)
+
+-- R5/G: голова из 1 CC и пустой тик — все 33 поворота (в инструменте все 24 ручки привязаны)
+for first = 1, 33 do
+  test("R5/G: head-1 gap-1 поворот " .. first .. " (инструмент)", function()
+    local st = fx_gap_setup()
+    to_instrument(st)
+    local w0 = #st.writes
+    dump_split(st, rot_order(first), 1, 1)
+    st.run(0.3)
+    local tag = ("head-1 gap-1 поворот %d"):format(first)
+    check(mix_writes(st, w0) == 0, tag .. " | writes=" .. mix_writes(st, w0) .. ", first: " .. first_write(st, w0))
+    check(near(st.tracks[1].fxlist[1].params[1].val, 0.5), tag .. " | fx=" .. tostring(st.tracks[1].fxlist[1].params[1].val))
+    check(bind_stats(st) == 24, tag .. " | привязок " .. bind_stats(st))
+    no_errors(st)
+  end)
+end
+for _, gaps in ipairs({ 2, 3, 4 }) do
+  for _, first in ipairs({ 1, 2, 17, 33 }) do
+    test("R5/G: head-1 gap-" .. gaps .. " поворот " .. first .. " (инструмент)", function()
+      local st = fx_gap_setup()
+      to_instrument(st)
+      local w0 = #st.writes
+      dump_split(st, rot_order(first), 1, gaps)
+      st.run(0.3)
+      local tag = ("head-1 gap-%d поворот %d"):format(gaps, first)
+      check(mix_writes(st, w0) == 0, tag .. " | writes=" .. mix_writes(st, w0) .. ", first: " .. first_write(st, w0))
+      check(near(st.tracks[1].fxlist[1].params[1].val, 0.5), tag .. " | fx=" .. tostring(st.tracks[1].fxlist[1].params[1].val))
+      no_errors(st)
+    end)
+  end
+end
+for _, first in ipairs({ 1, 17, 33 }) do
+  test("R5/G: head-2 gap-1 поворот " .. first .. " (инструмент)", function()
+    local st = fx_gap_setup()
+    to_instrument(st)
+    local w0 = #st.writes
+    dump_split(st, rot_order(first), 2, 1)
+    st.run(0.3)
+    local tag = ("head-2 gap-1 поворот %d"):format(first)
+    check(mix_writes(st, w0) == 0, tag .. " | writes=" .. mix_writes(st, w0) .. ", first: " .. first_write(st, w0))
+    check(near(st.tracks[1].fxlist[1].params[1].val, 0.5), tag .. " | fx=" .. tostring(st.tracks[1].fxlist[1].params[1].val))
+    no_errors(st)
+  end)
+end
+
+-- R5/S: поток в инструменте после пустого тика — одна запись за опрос после подтверждения
+test("R5/S: поток ручки в инструменте после пустого тика", function()
+  local st = gap_setup()
+  to_instrument(st)
+  local counts = {}
+  for i = 1, 14 do
+    local w = fxwrites(st)
+    if i == 1 or (i >= 3 and i <= 12) then st.cc(TOP[1], i % 2 == 1 and 63 or 69) end
+    st.tick(0.03)
+    counts[i] = fxwrites(st) - w
+  end
+  check(counts[1] == 0, "инстр: опрос 1 написал (" .. counts[1] .. ")")
+  check(counts[2] == 0, "инстр: пустой опрос 2 написал (" .. counts[2] .. ") — K1 п.9")
+  for i = 3, 13 do check(counts[i] == 1, "инстр: опрос " .. i .. " записал " .. counts[i]) end
+  check(counts[14] == 0, "инстр: опрос 14 записал " .. counts[14])
+  no_errors(st)
+end)
+
+-- R5/L: задержки в инструменте (K1 п.9)
+test("R5/L: задержки в инструменте", function()
+  -- одиночная неподтверждённая ручка: опрос 6–7
+  local st = gap_setup()
+  to_instrument(st)
+  st.cc(TOP[1], 63)                                 -- 63 подхватывается у параметра 0.5
+  local at = ticks_until(st, 10, function() return st.tracks[1].fxlist[1].params[1].val ~= 0.5 end)
+  check(at >= 6 and at <= 7, "инструмент-ручка: запись на опросе " .. at .. " (K1 п.9: ожидается 6-7)")
+  -- голова + пустой опрос + продолжение: ничего до продолжения, затем по одной записи за опрос
+  local st2 = gap_setup()
+  to_instrument(st2)
+  st2.cc(TOP[1], 63); st2.tick(0.03)
+  st2.tick(0.03)                                    -- пустой: не применяется
+  check(fxwrites(st2) == 0, "неподтверждённая голова записана на пустом опросе (" .. fxwrites(st2) .. ")")
+  st2.cc(TOP[1], 69); st2.tick(0.03)                -- продолжение: [63] применён, [69] подтверждён
+  check(fxwrites(st2) == 1, "опрос продолжения записал " .. fxwrites(st2))
+  st2.tick(0.03)                                    -- [69] применяется
+  check(fxwrites(st2) == 2, "опорож после продолжения записал " .. (fxwrites(st2) - 1))
+  -- пара одного CC в одном тике: тик 1 (repeated_cc -> живой путь, без изменений)
+  local st3 = gap_setup()
+  to_instrument(st3)
+  st3.cc(TOP[1], 63); st3.cc(TOP[1], 69); st3.tick(0.03)
+  check(fxwrites(st3) == 2, "пара одного CC: записей " .. fxwrites(st3) .. " (ожидается 2 на тике 1)")
+  no_errors(st); no_errors(st2); no_errors(st3)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 
 return fails
