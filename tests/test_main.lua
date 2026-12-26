@@ -3463,5 +3463,220 @@ test("R3/I: мастер CC 62 и Bank Right + нижняя ручка", functio
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- R4: lead-конвейер (одноопросная задержка), подтверждённое движение, быстрый класс
+---------------------------------------------------------------------------
+local function gap_setup()
+  return setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = nil, highlight = 'none' }",
+    before = function(s)
+      s.add_send(s.tracks[1], s.tracks[9], 1)
+      s.tracks[1].fxlist = { { name = "Plugin", guid = "{F1}", params = { { name = "Param", val = 0.5 } } } }
+      s.projext["MidiMixLua/bind_top1"] = s.tracks[1].guid .. "|{F1}|0"
+    end })
+end
+local function writes_per_poll(st, n)
+  local counts = {}
+  for i = 1, n + 7 do
+    local w = #st.writes
+    if i <= n then st.cc(19, 78 + 3 * i) end
+    st.tick(0.03)
+    counts[i] = mix_writes(st, w)
+  end
+  return counts
+end
+
+-- R4/G: шесть случаев кита (gap 0–1, split 1–3)
+for _, gap in ipairs({ 0, 1 }) do
+  for split = 1, 3 do
+    test("R4/G: gap " .. gap .. " split " .. split, function()
+      local st = gap_setup()
+      local w0 = #st.writes
+      for i, cc in ipairs(KIT_IDS) do
+        st.cc(cc, cc == 16 and 82 or 30)
+        if i == split then
+          st.tick(0.03)
+          for _ = 1, gap do st.tick(0.03) end
+        end
+      end
+      local early = mix_writes(st, w0)
+      st.tick(0.03)
+      st.run(0.66)
+      check(early == 0, ("early=%d send=%s"):format(early, tostring(st.tracks[1].sends[1].D_VOL)))
+      check(mix_writes(st, w0) == 0, "writes=" .. mix_writes(st, w0))
+      check(near(st.tracks[1].sends[1].D_VOL, 1), "send gain=" .. tostring(st.tracks[1].sends[1].D_VOL))
+      press(st, 1); st.tick(0.03); st.note_off(1); st.tick(0.03)
+      check(st.tracks[1].fxlist[1].window == true, "Instrument не включился")
+      no_errors(st)
+    end)
+  end
+end
+
+-- R4/G: пустые тики 2–4, повороты, голова 2 CC, фейдер/мастер — через mixer_setup
+for _, gap in ipairs({ 2, 3, 4 }) do
+  for _, first in ipairs({ 1, 17, 33 }) do
+    test("R4/G: head-1 gap-" .. gap .. " поворот " .. first, function()
+      local st = mixer_setup()
+      local w0 = #st.writes
+      dump_split(st, rot_order(first), 1, gap)
+      st.run(0.3)
+      assert_clean_dump(st, w0, "gap-" .. gap)
+      no_errors(st)
+    end)
+  end
+end
+for _, first in ipairs({ 1, 17, 33 }) do
+  test("R4/G: head-2 gap-1 поворот " .. first, function()
+    local st = mixer_setup()
+    local w0 = #st.writes
+    dump_split(st, rot_order(first), 2, 1)
+    st.run(0.3)
+    assert_clean_dump(st, w0, "head-2 gap-1")
+    no_errors(st)
+  end)
+end
+test("R4/G: фейдер-голова с пустым тиком не пишется", function()
+  local st = mixer_setup()
+  local w0 = #st.writes
+  local order = { FADER[1] }
+  for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] then order[#order + 1] = cc end end
+  dump_split(st, order, 1, 1)
+  st.run(0.3)
+  assert_clean_dump(st, w0, "фейдер-голова gap-1")
+  no_errors(st)
+end)
+test("R4/G: голова мастера с пустым тиком не пишется", function()
+  local st = mixer_setup()
+  local w0 = #st.writes
+  local order = { 62 }
+  for _, cc in ipairs(KIT_IDS) do if cc ~= 62 then order[#order + 1] = cc end end
+  dump_split(st, order, 1, 1)
+  st.run(0.3)
+  assert_clean_dump(st, w0, "мастер-голова gap-1")
+  no_errors(st)
+end)
+test("R4/G: фейдер-голова в инструменте с пустым тиком не пишется", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil, highlight = 'none' }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                       -- режим инструмент
+  local w0 = #st.writes
+  local order = { FADER[1] }
+  for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] then order[#order + 1] = cc end end
+  dump_split(st, order, 1, 1)
+  st.run(0.3)
+  check(fxwrites(st) == 0, "инструмент: голова-фейдер писала параметр")
+  check(st.projext["MidiMixLua/bind_top1"] ~= nil, "привязка снята")
+  no_errors(st)
+end)
+
+-- R4/S: поток — ровно одна запись за опрос
+local function check_stream(name, st, n, total_polls)
+  local c = writes_per_poll(st, n)
+  check(c[1] == 0, name .. ": опрос 1 написал (" .. tostring(c[1]) .. ")")
+  for i = 2, n + 1 do check(c[i] == 1, name .. ": опрос " .. i .. " записал " .. tostring(c[i])) end
+  for i = n + 2, total_polls do check(c[i] == 0, name .. ": опрос " .. i .. " записал " .. tostring(c[i])) end
+end
+test("R4/S: поток микшера n=10", function()
+  local st = mixer_setup()
+  check_stream("mixer n=10", st, 10, 17)
+  no_errors(st)
+end)
+test("R4/S: поток микшера n=3", function()
+  local st = mixer_setup()
+  check_stream("mixer n=3", st, 3, 10)
+  no_errors(st)
+end)
+test("R4/S: одиночный микшерный CC: запись на опросе 6–7", function()
+  local st = mixer_setup()
+  local c = writes_per_poll(st, 1)
+  local total, at = 0, 0
+  for i, v in ipairs(c) do total = total + v; if v == 1 then at = i end end
+  check(total == 1, "записей " .. total)
+  check(at >= 6 and at <= 7, "запись на опросе " .. at .. " (ожидается 6–7)")
+  no_errors(st)
+end)
+test("R4/S: поток ручки в инструменте", function()
+  local st = gap_setup()
+  b_dump_tick(st); st.run(0.9)                       -- режим инструмент
+  local counts = {}
+  for i = 1, 17 do
+    local w = fxwrites(st)
+    if i <= 10 then st.cc(TOP[1], 64 + 3 * i) end
+    st.tick(0.03)
+    counts[i] = fxwrites(st) - w
+  end
+  check(counts[1] == 0, "инстр: опрос 1 написал (" .. counts[1] .. ")")
+  for i = 2, 11 do check(counts[i] == 1, "инстр: опрос " .. i .. " записал " .. counts[i]) end
+  for i = 12, 17 do check(counts[i] == 0, "инстр: опрос " .. i .. " записал " .. counts[i]) end
+  no_errors(st)
+end)
+
+-- R4/L: задержки
+test("R4/L: задержки по классам", function()
+  -- микшерный одиночный CC: опрос 6–7
+  local st = mixer_setup()
+  st.cc(FADER[1], 80)
+  local at = ticks_until(st, 10, function() return st.tracks[1].D_VOL ~= 1 end)
+  check(at >= 6 and at <= 7, "микшер: запись на тике " .. at .. " (ожидается 6–7)")
+  -- ручка в инструменте: тик 2
+  local st2 = gap_setup()
+  b_dump_tick(st2); st2.run(0.9)
+  st2.cc(TOP[1], 64)
+  local at2 = ticks_until(st2, 6, function() return st2.tracks[1].fxlist[1].params[1].val ~= 0.5 end)
+  check(at2 == 2, "инструмент-ручка: запись на тике " .. at2 .. " (ожидается 2)")
+  -- пара одного CC в одном тике: тик 1
+  local st3 = mixer_setup()
+  st3.cc(FADER[1], 80); st3.cc(FADER[1], 81)
+  local at3 = ticks_until(st3, 6, function() return st3.tracks[1].D_VOL ~= 1 end)
+  check(at3 == 1, "пара одного CC: запись на тике " .. at3 .. " (ожидается 1)")
+  -- движущийся одиночный CC (подтверждённый): тик 2 после своего опроса
+  local st4 = mixer_setup()
+  st4.cc(FADER[1], 80); st4.tick(0.03)
+  st4.tick(0.03)                                     -- пустой: держится (не подтверждён)
+  st4.cc(FADER[1], 83); st4.tick(0.03)               -- продолжение: предыдущий применён, новый подтверждён
+  local c4 = {}
+  for i = 1, 6 do
+    local w = #st4.writes
+    st4.tick(0.03)
+    c4[i] = mix_writes(st4, w)
+  end
+  check(c4[1] == 1, "подтверждённый применён через опрос после своего (" .. tostring(c4[1]) .. ")")
+  no_errors(st); no_errors(st2); no_errors(st3); no_errors(st4)
+end)
+
+-- R4/E: крайние случаи
+test("R4/E: голова дампа на движущемся CC с тем же значением не пишется", function()
+  local st = mixer_setup()
+  for i = 1, 4 do st.cc(FADER[1], 78 + 3 * i); st.tick(0.03) end   -- CC 19 движется
+  st.cc(FADER[1], 78 + 12); st.tick(0.03)            -- голова с тем же значением
+  st.tick(0.03)                                      -- пустой тик (подтверждён — но значение то же)
+  for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] then st.cc(cc, 30) end end
+  st.tick(0.03)
+  st.run(0.3)
+  check(mix_writes(st, 0) >= 0 and near(st.tracks[1].D_VOL, 10 ^ (12 / 20) * ((78 + 12) / 127) ^ 3, 1e-3),
+    "значение изменилось: " .. tostring(st.tracks[1].D_VOL))
+  no_errors(st)
+end)
+test("R4/E: тело дампа с повтором номера головы — не продолжение", function()
+  local st = mixer_setup()
+  local w0 = #st.writes
+  st.cc(62, 82); st.tick(0.03)                       -- голова мастера
+  for _, cc in ipairs(KIT_IDS) do st.cc(cc, 30) end  -- тело содержит 62 снова
+  st.tick(0.03)
+  st.run(0.3)
+  assert_clean_dump(st, w0, "повтор головы в теле")
+  no_errors(st)
+end)
+test("R4/I: >=3 новых CC в тике после lead-продолжения — дамп распознан", function()
+  local st = mixer_setup()
+  st.cc(FADER[1], 80); st.tick(0.03)
+  st.cc(FADER[1], 83); st.tick(0.03)                 -- продолжение: lead подтверждён
+  local w0 = #st.writes
+  for _, cc in ipairs(KIT_IDS) do st.cc(cc, 30) end  -- дамп (тело)
+  st.tick(0.03)
+  st.run(0.3)
+  assert_clean_dump(st, w0, "дамп после lead-продолжения")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
+
 return fails
