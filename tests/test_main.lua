@@ -3067,5 +3067,330 @@ test("R2/E: перемещение входа на другой индекс с�
   no_errors(st)
 end)
 
+---------------------------------------------------------------------------
+-- R3: голова расщеплённого дампа (1–2 CC) не доходит до живого пути
+---------------------------------------------------------------------------
+local HEADV = { fader = 82, top = 82, mid = 125, bot = 66, master = 82 }
+local function rot_order(first)
+  local out = {}
+  for j = 0, 32 do out[#out + 1] = KIT_IDS[(first - 1 + j) % 33 + 1] end
+  return out
+end
+local function mix_writes(st, from) return #st.writes - from end
+local function ticks_until(st, limit, done)
+  for i = 1, limit do
+    st.tick(0.03)
+    if done() then return i end
+  end
+  return limit + 1
+end
+local function mixer_setup()
+  return setup({ tracks = 12, cfg = "return { send_all_note = nil }", before = function(s)
+    for i = 1, 8 do
+      s.tracks[i].I_PANMODE = 5
+      s.add_send(s.tracks[i], s.tracks[9], 1)
+    end
+  end })
+end
+local function head_kind(cc)
+  if cc == 62 then return "master" end
+  for _, row in ipairs({ TOP, MID, BOT }) do
+    for _, x in ipairs(row) do if x == cc then return row == TOP and "top" or row == MID and "mid" or "bot" end end
+  end
+  return "fader"
+end
+-- первый отчёт о записи с момента from, в формате рецензента
+local function first_write(st, from)
+  for i = from + 1, #st.writes do
+    local w = st.writes[i]
+    return string.format("%s %s=%s", w.fn, tostring(w.k), tostring(w.v))
+  end
+  return "none"
+end
+local function dump_split(st, order, head, gaps)
+  -- head = 0: весь дамп одним тиком; gaps: пустых тиков между головой и остальным
+  for i, cc in ipairs(order) do
+    st.cc(cc, i <= head and HEADV[head_kind(cc)] or 30)
+    if i == head then
+      st.tick(0.03)
+      for _ = 1, (gaps or 0) do st.tick(0.03) end
+    end
+  end
+  st.tick(0.03)
+end
+local function assert_clean_dump(st, w0, tag)
+  local a1, a9 = st.tracks[1], st.tracks[9]
+  local bad = {}
+  if mix_writes(st, w0) ~= 0 then bad[#bad + 1] = ("writes=%d first: %s"):format(mix_writes(st, w0), first_write(st, w0)) end
+  if not near(a1.sends[1].D_VOL, 1) then bad[#bad + 1] = ("CSurf_OnSendVolumeChange send1=%s"):format(tostring(a1.sends[1].D_VOL)) end
+  if not near(a1.D_WIDTH, 1) then bad[#bad + 1] = ("CSurf_OnWidthChange width=%s"):format(tostring(a1.D_WIDTH)) end
+  if not near(a1.D_PAN, 0) then bad[#bad + 1] = ("CSurf_OnPanChange pan=%s"):format(tostring(a1.D_PAN)) end
+  if not near(a1.D_VOL, 1) then bad[#bad + 1] = ("CSurf_OnVolumeChange vol=%s"):format(tostring(a1.D_VOL)) end
+  if not near(st.master.D_VOL, 1) then bad[#bad + 1] = ("CSurf_OnVolumeChange master=%s"):format(tostring(st.master.D_VOL)) end
+  check(#bad == 0, tag .. " | " .. table.concat(bad, "; "))
+end
+
+-- D1: голова из 1 и 2 CC во всех 33 поворотах
+for _, head in ipairs({ 1, 2 }) do
+  for first = 1, 33 do
+    test("R3/D1: head-" .. head .. " поворот " .. first, function()
+      local st = mixer_setup()
+      local w0 = #st.writes
+      dump_split(st, rot_order(first), head, 0)
+      st.run(0.2)
+      assert_clean_dump(st, w0, "first CC " .. rot_order(first)[1])
+      no_errors(st)
+    end)
+  end
+end
+-- D1: исходный порядок, разрез 1 и 2
+for _, head in ipairs({ 1, 2 }) do
+  test("R3/D1: исходный порядок head-" .. head, function()
+    local st = mixer_setup()
+    local w0 = #st.writes
+    dump_split(st, KIT_IDS, head, 0)
+    st.run(0.2)
+    assert_clean_dump(st, w0, "first CC " .. KIT_IDS[1])
+    no_errors(st)
+  end)
+end
+-- D1: head-0 и head-3 остаются зелёными во всех поворотах
+for _, head in ipairs({ 0, 3 }) do
+  for first = 1, 33 do
+    test("R3/D1: head-" .. head .. " поворот " .. first, function()
+      local st = mixer_setup()
+      local w0 = #st.writes
+      dump_split(st, rot_order(first), head, 0)
+      st.run(0.2)
+      assert_clean_dump(st, w0, "head-" .. head)
+      no_errors(st)
+    end)
+  end
+end
+
+-- D1: первая позиция, выбранный фейдер с другим значением, пересечение порога
+test("R3/D1: первая позиция фейдера не пишется", function()
+  local st = mixer_setup()
+  local w0 = #st.writes
+  st.cc(FADER[1], HEADV.fader); st.tick(0.03)
+  st.run(0.2)
+  check(near(st.tracks[1].D_VOL, 1), ("first CC %d | CSurf_OnVolumeChange vol=%s, writes=%d"):format(FADER[1], tostring(st.tracks[1].D_VOL), mix_writes(st, w0)))
+  no_errors(st)
+end)
+test("R3/D1: выбранный фейдер с другим значением не пишется", function()
+  local st = mixer_setup()
+  local zero = math.floor(step_for_gain(1))
+  st.cc(FADER[1], zero + 1); st.run(0.1)             -- подхват на zero+1
+  local picked = st.tracks[1].D_VOL
+  local w0 = #st.writes
+  st.cc(FADER[1], HEADV.fader); st.tick(0.03)
+  st.run(0.2)
+  check(near(st.tracks[1].D_VOL, picked, 1e-6), ("first CC %d | CSurf_OnVolumeChange vol=%s, writes=%d"):format(FADER[1], tostring(st.tracks[1].D_VOL), mix_writes(st, w0)))
+  check(mix_writes(st, w0) == 0, "выбранный фейдер писался (" .. mix_writes(st, w0) .. ")")
+  no_errors(st)
+end)
+test("R3/D1: пересечение порога в голове не пишется", function()
+  local st = mixer_setup()
+  st.cc(BOT[1], 30); st.run(0.06)                    -- не подхвачено, физ. 30
+  local w0 = #st.writes
+  st.cc(BOT[1], 110); st.tick(0.03)
+  st.run(0.2)
+  check(near(st.tracks[1].D_PAN, 0), ("first CC %d | CSurf_OnPanChange pan=%s, writes=%d"):format(BOT[1], tostring(st.tracks[1].D_PAN), mix_writes(st, w0)))
+  no_errors(st)
+end)
+
+-- D1: FX-параметр и Learn в инструменте
+test("R3/D1: голова дампа в инструменте не пишет параметр и не трогает привязки", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                       -- режим инструмент
+  st.gui_set = { ["Learn mode (turn a knob, then touch a parameter)##learn"] = true }
+  st.run(0.1); st.gui_set = nil; st.run(0.1)
+  local w0 = #st.writes
+  st.cc(TOP[1], 64); st.tick(0.03)                   -- голова у параметра 0.5: подхват
+  for _, cc in ipairs(KIT_IDS) do if cc ~= TOP[1] then st.cc(cc, 30) end end
+  st.tick(0.03)
+  st.run(0.3)
+  check(fxwrites(st) == 0, ("first CC %d | TrackFX_SetParamNormalized p=%s, writes=%d"):format(TOP[1], tostring(st.tracks[2].fxlist[1].params[1].val), mix_writes(st, w0)))
+  check(st.projext["MidiMixLua/bind_top1"] ~= nil, "голова сняла привязку")
+  no_errors(st)
+end)
+
+-- D2: Solo-пауза: голова, пустой тик, остальное
+for first = 1, 32 do
+  test("R3/D2: Solo gap поворот " .. first, function()
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+    b_dump_tick(st); st.run(0.9)                     -- режим инструмент
+    st.note_on(SOLO); st.tick(0.03)
+    local w0 = #st.writes
+    dump_split(st, rot_order(first), 1, 1)
+    st.note_off(SOLO); st.run(0.65)
+    local n, starts = bind_stats(st)
+    check(n == 24, ("first CC %d | binds=%d/24, sew=%d"):format(rot_order(first)[1], n, se_writes(st, w0)))
+    check(starts == 1, "GoStart " .. starts)
+    check(se_writes(st, w0) == 0, "SetProjExtState во время паузы (" .. se_writes(st, w0) .. ")")
+    check(fxwrites(st) == 0, "писались параметры")
+    no_errors(st)
+  end)
+end
+for _, gaps in ipairs({ 2, 3, 4 }) do
+  test("R3/D2: Solo gap " .. gaps .. " пустых тика", function()
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+    b_dump_tick(st); st.run(0.9)
+    st.note_on(SOLO); st.tick(0.03)
+    local w0 = #st.writes
+    dump_split(st, rot_order(1), 1, gaps)
+    st.note_off(SOLO); st.run(0.65)
+    local n, starts = bind_stats(st)
+    check(n == 24, ("binds=%d/24, sew=%d"):format(n, se_writes(st, w0)))
+    check(starts == 1, "GoStart " .. starts)
+    check(se_writes(st, w0) == 0, "SetProjExtState во время паузы")
+    no_errors(st)
+  end)
+end
+
+-- D2: Stereo Pan: голова MID в микшере
+for _, allow in ipairs({ true, false }) do
+  test("R3/D2: Stereo Pan head, allow=" .. tostring(allow), function()
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil, allow_panmode_change = " .. tostring(allow) .. " }" })
+    st.note_on(SOLO); st.tick(0.03)
+    local w0 = #st.writes
+    st.cc(MID[1], 100); st.tick(0.03)
+    st.tick(0.03)                                     -- пустой тик
+    for _, cc in ipairs(KIT_IDS) do if cc ~= MID[1] then st.cc(cc, 30) end end
+    st.tick(0.03)
+    st.note_off(SOLO); st.run(0.65)
+    check(st.tracks[1].I_PANMODE == 0, ("first CC %d | SetMediaTrackInfo_Value I_PANMODE=%d, writes=%d"):format(MID[1], st.tracks[1].I_PANMODE, mix_writes(st, w0)))
+    local panw = 0
+    for i = w0 + 1, #st.writes do if st.writes[i].k == "I_PANMODE" then panw = panw + 1 end end
+    check(panw == 0, "записей I_PANMODE: " .. panw)
+    no_errors(st)
+  end)
+end
+
+-- D2: реальный поворот с Solo: подтверждение и одиночное сообщение
+test("R3/D2: реальный поворот с Solo снимает ровно одну привязку одной записью", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)
+  st.note_on(SOLO); st.run(0.06)
+  local w0 = #st.writes
+  st.cc(TOP[1], 45); st.tick(0.03)
+  st.cc(TOP[1], 47); st.tick(0.03)
+  check(st.projext["MidiMixLua/bind_top1"] == nil, "привязка top1 не снята")
+  check(st.projext["MidiMixLua/bind_top2"] ~= nil, "привязка top2 задета")
+  check(se_writes(st, w0) == 1, "SetProjExtState " .. se_writes(st, w0) .. " раз(а)")
+  no_errors(st)
+end)
+test("R3/D2: одиночное сообщение с Solo снимает привязку не позже 7 тика", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)
+  st.note_on(SOLO); st.run(0.06)
+  local w0 = #st.writes
+  st.cc(TOP[1], 45)
+  local at = ticks_until(st, 10, function() return st.projext["MidiMixLua/bind_top1"] == nil end)
+  check(st.projext["MidiMixLua/bind_top1"] == nil, "привязка не снята за 10 тиков")
+  check(at <= 7, "снятие на тике " .. at .. " (ожидается 7)")
+  check(se_writes(st, w0) == 1, "SetProjExtState " .. se_writes(st, w0) .. " раз(а)")
+  no_errors(st)
+end)
+
+-- L: таблица задержек
+test("R3/L: задержки по таблице", function()
+  -- 1: одиночный CC — тик 2
+  local st = mixer_setup()
+  st.cc(FADER[1], 80)
+  local at = ticks_until(st, 6, function() return st.tracks[1].D_VOL ~= 1 end)
+  check(at <= 2, "одиночный CC применён на тике " .. at .. " (ожидается 2)")
+  -- 2: пара в одном тике — тик 1
+  local st2 = mixer_setup()
+  st2.cc(FADER[1], 80); st2.cc(FADER[2], 80)
+  local at2 = ticks_until(st2, 6, function() return st2.tracks[1].D_VOL ~= 1 end)
+  check(at2 == 1, "пара применена на тике " .. at2 .. " (ожидается 1)")
+  -- 3: продолжение в следующем тике — тик 2
+  local st3 = mixer_setup()
+  st3.cc(FADER[1], 80); st3.tick(0.03)
+  local at3 = ticks_until(st3, 6, function() return st3.tracks[1].D_VOL ~= 1 end)
+  check(at3 <= 2, "продолжение применено на тике " .. at3 .. " (ожидается 2)")
+  -- 4: структурный одиночный CC (Solo + ручка в инструменте) — тик 7
+  local st4 = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st4); st4.run(0.9)
+  st4.note_on(SOLO); st4.run(0.06)
+  st4.cc(TOP[1], 45)
+  local at4 = ticks_until(st4, 12, function() return st4.projext["MidiMixLua/bind_top1"] == nil end)
+  check(at4 <= 7, "структурный CC снят на тике " .. at4 .. " (ожидается 7)")
+  -- 5: структурный с продолжением — тик 2
+  local st5 = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st5); st5.run(0.9)
+  st5.note_on(SOLO); st5.run(0.06)
+  st5.cc(TOP[1], 45); st5.tick(0.03)
+  local at5 = ticks_until(st5, 6, function() return st5.projext["MidiMixLua/bind_top1"] == nil end)
+  check(at5 <= 2, "структурный с продолжением снят на тике " .. at5 .. " (ожидается 2)")
+  -- 6: поток из 10 одиночных сообщений успевает целиком
+  local st6 = mixer_setup()
+  for i = 1, 10 do
+    st6.cc(FADER[1], 78 + i * 3)
+    st6.tick(0.03)
+  end
+  st6.run(0.3)
+  local expect = 10 ^ (12 / 20) * (math.min(127, 78 + 30) / 127) ^ 3   -- аналитическая кривая макета
+  check(near(st6.tracks[1].D_VOL, expect, 1e-3), "поток не до конца применён")
+  no_errors(st); no_errors(st2); no_errors(st3); no_errors(st4); no_errors(st5); no_errors(st6)
+end)
+
+-- I: взаимодействия
+test("R3/I: потеря входа и смена вкладки во время lead ничего не применяют", function()
+  local st = mixer_setup()
+  st.cc(FADER[1], 82); st.tick(0.03)                 -- lead открыт
+  unplug(st); replug(st)
+  st.run(0.3)
+  check(near(st.tracks[1].D_VOL, 1), "lead применился после потери входа")
+  local st2 = setup({ tracks = 10, validate_ptr = true, cfg = "return { send_all_note = nil }" })
+  st2.cc(FADER[1], 82); st2.tick(0.03)
+  st2.switch_project("projB")
+  for i = 1, 10 do st2.add_track("B" .. i) end
+  st2.run(0.3)
+  local B = st2.tracks
+  check(near(B[1].D_VOL, 1), "lead применился в новой вкладке")
+  no_errors(st); no_errors(st2)
+end)
+test("R3/I: пауза во время lead: ничего не применяется", function()
+  local st = mixer_setup()
+  st.cc(FADER[1], 82); st.tick(0.03)
+  send_dump(st); st.run(0.2); send_dump(st); st.run(0.8)   -- пауза двойным дампом
+  st.run(0.3)
+  check(near(st.tracks[1].D_VOL, 1), "lead применился на паузе")
+  no_errors(st)
+end)
+test("R3/I: путь с send_all_note: одиночный CC в свой тик", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = 28 }" })
+  st.cc(FADER[1], 90); st.tick(0.03)
+  check(st.tracks[1].D_VOL ~= 1, "CC не применён в свой тик при send_all_note")
+  no_errors(st)
+end)
+test("R3/I: ручка сразу после дампа — тик 2; второй дамп с 1-CC головой в хвосте", function()
+  local st = mixer_setup()
+  b_dump_tick(st); st.tick(0.03)                     -- дамп обработан
+  st.cc(FADER[1], 40); st.tick(0.03)
+  st.run(0.2)
+  check(st.tracks[1].D_VOL < 1, "ручка после дампа не сработала")
+  -- второй дамп с 1-CC головой внутри окна хвоста
+  local w0 = #st.writes
+  dump_split(st, rot_order(1), 1, 0)
+  st.run(0.2)
+  assert_clean_dump(st, w0, "второй дамп с головой")
+  no_errors(st)
+end)
+test("R3/I: мастер CC 62 и Bank Right + нижняя ручка", function()
+  local st = mixer_setup()
+  st.cc(62, 82); st.tick(0.03)
+  st.run(0.2)
+  check(near(st.master.D_VOL, 1), "голова мастера применилась")
+  st.note_on(BR); st.run(0.06)
+  st.cc(BOT[1], 82); st.tick(0.03)
+  st.run(0.2)
+  check(near(st.master.D_PAN or 0, 0), "голова pan мастера применилась")
+  st.note_off(BR); st.run(0.1)
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
