@@ -1823,12 +1823,13 @@ test("Send All дамп: Learn не взводится и привязку не 
   no_errors(st)
 end)
 
-test("обычная ручка работает сразу после дампа (1 тик и 4 тика; микшерный CC: 6-7 опросов, K1 п.5)", function()
+test("обычная ручка работает сразу после дампа (1 тик и 4 тика; цепочка продолжений, K1 п.7, 2 тика)", function()
   local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
-  b_dump_tick(st); st.tick()                             -- дамп обработан
-  st.cc(FADER[1], 100); st.tick()                        -- голова уходит в lead (микшер: до окна)
-  st.run(0.24)                                           -- K1 п.5: окно
-  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (6-7 опросов, K1 п.5)")
+  b_dump_tick(st); st.tick()                             -- дамп обработан: хвост
+  st.cc(FADER[1], 100); st.tick()                        -- повтор виденного CC: lead
+  st.cc(FADER[1], 104); st.tick()                        -- продолжение: [100] применена, [104] подтверждена
+  st.tick()                                              -- [104] применяется (2 тика от своей посылки)
+  check(st.tracks[1].D_VOL > 1, "после дампа в 1 тик ручка работает (цепочка продолжений, K1 п.7, 2 тика)")
   local st2 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
   for i = 1, 8 do st2.cc(FADER[i], 64) end; st2.tick(0.03)
   for i = 1, 8 do st2.cc(TOP[i], 64) end; st2.tick(0.03)
@@ -1836,8 +1837,9 @@ test("обычная ручка работает сразу после дамп�
   for i = 1, 8 do st2.cc(BOT[i], 64) end; st2.cc(62, 64); st2.tick(0.03)
   st2.tick()
   st2.cc(FADER[1], 100); st2.tick()
-  st2.run(0.24)                                          -- K1 п.5: окно
-  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает (6-7 опросов, K1 п.5)")
+  st2.cc(FADER[1], 104); st2.tick()                      -- продолжение
+  st2.tick()                                             -- [104] применяется
+  check(st2.tracks[1].D_VOL > 1, "после дампа в 4 тика ручка работает (цепочка продолжений, K1 п.7)")
   no_errors(st)
 end)
 
@@ -2902,8 +2904,8 @@ test("R2/C: повтор позиции не пишет; Solo + фейдер п�
   st2.cc(FADER[1], zero); st2.run(0.1)              -- подхват
   st2.note_on(SOLO); st2.run(0.06)
   st2.cc(FADER[1], zero + 10); st2.tick()
-  st2.tick()                                             -- lead выпускается на первом опросе без CC (быстрый класс, неSolo)
-  check(st2.tracks[1].D_VOL > 1, "фейдер с Solo применён без окна (быстрый класс)")
+  st2.tick()                                             -- lead подтверждён продолжением (K1 п.7): выпускается на первом опросе без CC (неSolo)
+  check(st2.tracks[1].D_VOL > 1, "фейдер с Solo применён без окна (подтверждён продолжением, K1 п.7)")
   no_errors(st); no_errors(st2)
 end)
 
