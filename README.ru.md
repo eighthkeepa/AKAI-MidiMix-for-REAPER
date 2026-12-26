@@ -26,7 +26,7 @@
 
 ### Ручная установка
 
-Выберите **Options → Show REAPER resource path** и откройте папку `Scripts`. Скопируйте туда из [MIDI/](MIDI/) файл `AKAI MidiMix.lua` и папку `midimix/`. Они должны лежать рядом. Для окна микшера также понадобится ReaImGui.
+Выберите **Options → Show REAPER resource path** и откройте папку `Scripts`. Скопируйте туда из [MIDI/](MIDI/) файл `AKAI MidiMix.lua` и папку `midimix/`. Они должны лежать рядом. Или скачайте готовый [AKAI-MidiMix-for-REAPER-v0.30.zip](https://github.com/eighthkeepa/AKAI-MidiMix-for-REAPER/releases/download/v0.30/AKAI-MidiMix-for-REAPER-v0.30.zip) и распакуйте папку `AKAI MidiMix` в `Scripts`. Для окна микшера также понадобится ReaImGui.
 
 ### Подключение и запуск
 

@@ -26,7 +26,7 @@ One Lua script. No ReaLearn or OSC setup required.
 
 ### Install manually
 
-Open **Options → Show REAPER resource path** and go to `Scripts`. Copy `AKAI MidiMix.lua` and the `midimix/` folder from [MIDI/](MIDI/) into the same directory. To use the mixer window, install ReaImGui as well.
+Open **Options → Show REAPER resource path** and go to `Scripts`. Copy `AKAI MidiMix.lua` and the `midimix/` folder from [MIDI/](MIDI/) into the same directory, or download the ready-made [AKAI-MidiMix-for-REAPER-v0.30.zip](https://github.com/eighthkeepa/AKAI-MidiMix-for-REAPER/releases/download/v0.30/AKAI-MidiMix-for-REAPER-v0.30.zip) and extract the `AKAI MidiMix` folder into `Scripts`. To use the mixer window, install ReaImGui as well.
 
 ### Connect and run
 
