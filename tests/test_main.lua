@@ -1513,8 +1513,8 @@ test("смена вкладки проекта: привязки ручек пе
   st.cc(BOT[1], 80); st.run(0.1)      -- в исходном проекте привязки нет: ручка молчит
   check(near(st.tracks[1].fxlist[1].params[1].val, 0.2), "чужая привязка не применяется")
   st.project = "proj2"; st.run(1.1)   -- вкладка проекта сменилась: привязки перечитаны
-  st.cc(BOT[1], 28); st.run(0.1)      -- 28/127 близко к 0.2: подхват
-  check(st.tracks[1].fxlist[1].params[1].val > 0.2, "привязка другого проекта заработала")
+  st.cc(BOT[1], 28); st.run(0.24)     -- 28/127 близко к 0.2: подхват (одиночный CC ждёт окна, K1 п.9)
+  check(st.tracks[1].fxlist[1].params[1].val > 0.2, "привязка другого проекта заработала (K1 п.9)")
   st.project = "proj"; st.run(1.1)
   local v = st.tracks[1].fxlist[1].params[1].val
   st.cc(BOT[1], 80); st.run(0.1)
@@ -1639,8 +1639,8 @@ test("смена вкладки проекта: привязки перечит�
   end })
   send_dump(st); st.run(0.7)          -- одиночный Send All: режим «инструмент»
   st.project = "proj2"; st.run(0.1)   -- вкладка сменилась: привязки уже действуют
-  st.cc(BOT[1], 28); st.run(0.1)
-  check(st.tracks[1].fxlist[1].params[1].val > 0.2, "привязка другого проекта заработала в первом же тике")
+  st.cc(BOT[1], 28); st.run(0.24)     -- одиночный CC ждёт окна (K1 п.9): проверка через 0.34 с после смены, меньше опроса раз в секунду
+  check(st.tracks[1].fxlist[1].params[1].val > 0.2, "привязка другого проекта заработала сразу после смены вкладки (K1 п.9)")
   no_errors(st)
 end)
 
@@ -3629,12 +3629,12 @@ test("R4/L: задержки по классам", function()
   st.cc(FADER[1], 80)
   local at = ticks_until(st, 10, function() return st.tracks[1].D_VOL ~= 1 end)
   check(at >= 6 and at <= 7, "микшер: запись на тике " .. at .. " (ожидается 6–7)")
-  -- ручка в инструменте: тик 2
+  -- ручка в инструменте: тик 6–7 (быстрого класса больше нет — K1 п.9)
   local st2 = gap_setup()
   b_dump_tick(st2); st2.run(0.9)
   st2.cc(TOP[1], 63)                                 -- 63 подхватывается у параметра 0.5 (64 = физ. после дампа)
-  local at2 = ticks_until(st2, 6, function() return st2.tracks[1].fxlist[1].params[1].val ~= 0.5 end)
-  check(at2 == 2, "инструмент-ручка: запись на тике " .. at2 .. " (ожидается 2)")
+  local at2 = ticks_until(st2, 10, function() return st2.tracks[1].fxlist[1].params[1].val ~= 0.5 end)
+  check(at2 >= 6 and at2 <= 7, "инструмент-ручка: запись на тике " .. at2 .. " (K1 п.9: ожидается 6-7)")
   -- пара одного CC в одном тике: тик 1
   local st3 = mixer_setup()
   st3.cc(FADER[1], 80); st3.cc(FADER[1], 81)
@@ -3795,7 +3795,8 @@ test("R5/S: поток ручки в инструменте после пуст�
   local counts = {}
   for i = 1, 14 do
     local w = fxwrites(st)
-    if i == 1 or (i >= 3 and i <= 12) then st.cc(TOP[1], i % 2 == 1 and 63 or 69) end
+    -- значения чередуются 63/69: подряд идущие сообщения не равны (равное значение не пишет)
+    if i == 1 or (i >= 3 and i <= 12) then st.cc(TOP[1], i == 1 and 63 or (i % 2 == 1 and 69 or 63)) end
     st.tick(0.03)
     counts[i] = fxwrites(st) - w
   end
