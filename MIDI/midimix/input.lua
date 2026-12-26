@@ -277,18 +277,9 @@ function classify_burst(evs, now)
       return plan
     elseif b.st == "hold" or b.st == "lead" then
       if nd == 0 then                                -- a tick without CCs: a hold keeps its notes,
-        -- a lead is released here unless it is structural (or the window is over);
-        -- a Solo release in this very tick completes the modifier gesture: the
-        -- buffered knob action runs first, with Solo still held
-        if b.st == "lead" then
-          local solo_release = false
-          for _, e in ipairs(evs) do
-            local n = note_of[e.a]
-            if n and n.kind == "solo" and e.t == 0x80 then solo_release = true end
-          end
-          if solo_release or not lead_structural() or now - b.t0 > CFG.burst_window then
-            plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
-          end
+        -- a lead is released here unless it is structural (or the window is over)
+        if b.st == "lead" and (not lead_structural() or now - b.t0 > CFG.burst_window) then
+          plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
         end
         for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
         plan.skip = true

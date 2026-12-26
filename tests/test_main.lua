@@ -123,7 +123,7 @@ test("pan и ширина", function()
   check(st.tracks[1].D_WIDTH == 1, "ширина не меняется вне stereo pan")
   -- Solo + средняя ручка включает stereo pan (только если разрешено)
   st.note_on(SOLO); st.run(0.06)
-  st.cc(MID[1], 100); st.run(0.1)
+  st.cc(MID[1], 100); st.run(0.24)                   -- структурный одиночный CC: подтверждение на 7-м тике (K1 п.4)
   st.note_off(SOLO); st.run(0.06)
   check(st.tracks[1].I_PANMODE == 5, "режим stereo pan включён")
   check(st.tracks[1].I_SOLO == 0, "а соло банка не сработало (Solo использован как Shift)")
@@ -3216,7 +3216,7 @@ test("R3/D1: голова дампа в инструменте не пишет �
   st.gui_set = { ["Learn mode (turn a knob, then touch a parameter)##learn"] = true }
   st.run(0.1); st.gui_set = nil; st.run(0.1)
   local w0 = #st.writes
-  st.cc(TOP[1], 64); st.tick(0.03)                   -- голова у параметра 0.5: подхват
+  st.cc(TOP[1], 66); st.tick(0.03)                   -- голова 66: подхват у параметра 0.5 (64 = прежняя позиция, правило равенства пропустило бы)
   for _, cc in ipairs(KIT_IDS) do if cc ~= TOP[1] then st.cc(cc, 30) end end
   st.tick(0.03)
   st.run(0.3)
@@ -3254,6 +3254,23 @@ for _, gaps in ipairs({ 2, 3, 4 }) do
     check(n == 24, ("binds=%d/24, sew=%d"):format(n, se_writes(st, w0)))
     check(starts == 1, "GoStart " .. starts)
     check(se_writes(st, w0) == 0, "SetProjExtState во время паузы")
+    no_errors(st)
+  end)
+end
+
+for _, n in ipairs({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32 }) do
+  test("R3/D2: Solo gap, голова из N CC (N=" .. n .. ")", function()
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+    b_dump_tick(st); st.run(0.9)                     -- режим инструмент
+    st.note_on(SOLO); st.tick(0.03)
+    local w0 = #st.writes
+    dump_split(st, KIT_IDS, n, 1)
+    st.note_off(SOLO); st.run(0.65)
+    local bn, starts = bind_stats(st)
+    check(bn == 24, ("head=%d | binds=%d/24, sew=%d"):format(n, bn, se_writes(st, w0)))
+    check(starts == 1, ("head=%d | GoStart %d"):format(n, starts))
+    check(se_writes(st, w0) == 0, ("head=%d | SetProjExtState %d"):format(n, se_writes(st, w0)))
+    check(fxwrites(st) == 0, ("head=%d | писались параметры %d"):format(n, fxwrites(st)))
     no_errors(st)
   end)
 end
@@ -3303,6 +3320,38 @@ test("R3/D2: одиночное сообщение с Solo снимает при
   no_errors(st)
 end)
 
+test("R3/D2: утечка: Solo отпущено в пустом тике, потом ещё пустой тик, потом rest", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)                       -- режим инструмент
+  st.note_on(SOLO); st.tick(0.03)
+  local w0 = #st.writes
+  st.cc(TOP[1], 30); st.tick(0.03)                   -- голова
+  st.note_off(SOLO); st.tick(0.03)                   -- отпускание в тике без CC
+  st.tick(0.03)                                      -- ещё один пустой тик
+  for _, cc in ipairs(KIT_IDS) do if cc ~= TOP[1] then st.cc(cc, 30) end end
+  st.tick(0.03)                                      -- rest
+  st.run(0.65)
+  local bn, starts = bind_stats(st)
+  check(bn == 24, ("binds=%d/24, sew=%d"):format(bn, se_writes(st, w0)))
+  check(starts == 1, "GoStart " .. starts)
+  check(se_writes(st, w0) == 0, "SetProjExtState " .. se_writes(st, w0))
+  no_errors(st)
+end)
+
+test("R3/D2: утечка Stereo Pan: Solo отпущено в пустом тике до rest", function()
+  for _, allow in ipairs({ true, false }) do
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil, allow_panmode_change = " .. tostring(allow) .. " }" })
+    st.note_on(SOLO); st.tick(0.03)
+    st.cc(MID[1], 100); st.tick(0.03)                -- голова
+    st.note_off(SOLO); st.tick(0.03)                 -- отпускание в тике без CC
+    for _, cc in ipairs(KIT_IDS) do if cc ~= MID[1] then st.cc(cc, 30) end end
+    st.tick(0.03)                                    -- rest
+    st.run(0.65)
+    check(st.tracks[1].I_PANMODE == 0, "allow=" .. tostring(allow) .. ": I_PANMODE=" .. tostring(st.tracks[1].I_PANMODE))
+    no_errors(st)
+  end
+end)
+
 -- L: таблица задержек
 test("R3/L: задержки по таблице", function()
   -- 1: одиночный CC — тик 2
@@ -3310,11 +3359,16 @@ test("R3/L: задержки по таблице", function()
   st.cc(FADER[1], 80)
   local at = ticks_until(st, 6, function() return st.tracks[1].D_VOL ~= 1 end)
   check(at <= 2, "одиночный CC применён на тике " .. at .. " (ожидается 2)")
-  -- 2: пара в одном тике — тик 1
+  -- 2: пара ОДНОГО и того же CC в одном тике (repeated_cc -> live) — тик 1
   local st2 = mixer_setup()
-  st2.cc(FADER[1], 80); st2.cc(FADER[2], 80)
+  st2.cc(FADER[1], 80); st2.cc(FADER[1], 81)
   local at2 = ticks_until(st2, 6, function() return st2.tracks[1].D_VOL ~= 1 end)
-  check(at2 <= 2, "пара применена на тике " .. at2 .. " (2: план-таблица «пара — тик 1» противоречит правилу lead, отклонение)")
+  check(at2 == 1, "пара одного CC применена на тике " .. at2 .. " (ожидается 1)")
+  -- 2b: пара разных CC — голова, lead — тик 2
+  local st2b = mixer_setup()
+  st2b.cc(FADER[1], 80); st2b.cc(FADER[2], 80)
+  local at2b = ticks_until(st2b, 6, function() return st2b.tracks[1].D_VOL ~= 1 end)
+  check(at2b <= 2, "пара разных CC применена на тике " .. at2b .. " (ожидается 2)")
   -- 3: продолжение в следующем тике — тик 2
   local st3 = mixer_setup()
   st3.cc(FADER[1], 80); st3.tick(0.03)
