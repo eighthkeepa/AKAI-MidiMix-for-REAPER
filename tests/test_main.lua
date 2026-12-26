@@ -2569,5 +2569,28 @@ test("I/4: старый Note Off Solo после потери входа ине�
   no_errors(st)
 end)
 
+test("F/T7: закрытие A: сохранённый список GUID не забирает пробел копии с теми же GUID", function()
+  local st = setup({ tracks = 10, validate_ptr = true })   -- в A наши пробелы, GUID-ы сохранены в ExtState
+  local A = st.tracks
+  st.clone_project("proj", "projC")
+  local C = st.find_project("projC").tracks
+  check(C[1].guid == A[1].guid and C[9].guid == A[9].guid, "GUID-ы копии не совпадают")
+  C[1].strs = {}                       -- на копии наших меток нет
+  C[1].I_SPACER = 1                    -- пробел, поставленный пользователем на копии
+  st.close_project("proj")             -- A закрыт, пока он ещё текущий (как в T3, сценарий 2)
+  st.switch_project("projC")
+  st.run(0.8)                          -- смена обнаружена: leave_project (закрытый путь) чистит сохранённый список
+  check(C[1].I_SPACER == 1, "пробел пользователя на копии забран по GUID из A")
+  check(not tagged(C[1], "midimix_spacer"), "на пробеле копии появилась наша метка")
+  local touched = false
+  for _, w in ipairs(st.writes) do if w.tr == C[1] then touched = true end end
+  check(not touched, "журнал записей трогал пробел копии")
+  st.exit()
+  check(C[1].I_SPACER == 1, "после выхода пробел копии слетел")
+  check(not tagged(C[1], "midimix_spacer"), "после выхода на пробеле копии наша метка")
+  check(#st.violations == 0, "обращения к трекам закрытого A")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
