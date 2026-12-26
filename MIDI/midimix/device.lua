@@ -44,7 +44,8 @@ end
 ---------------------------------------------------------------------------
 function scan_devices(now)
   S.last_scan = now
-  local old_out = S.out_idx
+  S.scan_n = (S.scan_n or 0) + 1
+  local old_in, old_out = S.in_idx, S.out_idx
   S.in_idx, S.out_idx = {}, nil
   local n_in = R.GetNumMIDIInputs()
   for i = 0, n_in - 1 do
@@ -55,6 +56,22 @@ function scan_devices(now)
   for i = 0, n_out - 1 do
     local ok, name = R.GetMIDIOutputName(i, "")
     if ok and name and name:lower():find(CFG.device_match) then S.out_idx = i; break end
+  end
+  -- the set of input devices changed (the MidiMix was unplugged or replugged,
+  -- or renamed): everything held is forgotten and the old MIDI buffer is
+  -- skipped. The first scan is the start-up one: nothing to reset there. An
+  -- output-only change does not reset (the LEDs are just resent below).
+  if S.scan_n > 1 then
+    local changed = false
+    for i in pairs(old_in) do if not S.in_idx[i] then changed = true end end
+    for i in pairs(S.in_idx) do if not old_in[i] then changed = true end end
+    if changed then
+      reset_holds()
+      S.phys = {}          -- physical positions are forgotten: a stale one would fake a pickup crossing
+      S.key_info = {}
+      burst_reset()
+      S.midi_flush = true
+    end
   end
   local had = S.device_ok
   S.device_ok = next(S.in_idx) ~= nil

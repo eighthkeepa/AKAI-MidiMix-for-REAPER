@@ -290,16 +290,20 @@ function tag_set(tr, key, v)
 end
 
 function cleanup_stale_spacers()
-  -- anything we marked in the project earlier (crash, forced stop) is removed first
+  -- anything we marked in the project earlier (crash, forced stop) is removed first;
+  -- one failing track must not stop the rest
   for i = R.CountTracks(0) - 1, 0, -1 do
     local tr = R.GetTrack(0, i)
-    local oc = tag_get(tr, "midimix_origcolor")
-    if oc then set_info(tr, "I_CUSTOMCOLOR", tonumber(oc) or 0); tag_set(tr, "midimix_origcolor", "") end
-    if tag_get(tr, "midimix_marker") then R.DeleteTrack(tr)
-    elseif tag_get(tr, "midimix_spacer") then
-      set_info(tr, "I_SPACER", 0)
-      tag_set(tr, "midimix_spacer", "")
-    end
+    pcall(function()
+      local oc = tag_get(tr, "midimix_origcolor")
+      if oc then set_info(tr, "I_CUSTOMCOLOR", tonumber(oc) or 0); tag_set(tr, "midimix_origcolor", "") end
+      if tag_get(tr, "midimix_marker") then
+        if marker_deletable(tr) then R.DeleteTrack(tr) end
+      elseif tag_get(tr, "midimix_spacer") then
+        set_info(tr, "I_SPACER", 0)
+        tag_set(tr, "midimix_spacer", "")
+      end
+    end)
   end
   local saved = R.GetExtState("MidiMixLua", "spacers")
   if saved and saved ~= "" then
@@ -309,6 +313,108 @@ function cleanup_stale_spacers()
     end
     R.SetExtState("MidiMixLua", "spacers", "", true)
   end
+end
+
+-- Another project tab became current. The marks of the project we came from
+-- (spacers, marker tracks, tints) are cleaned right away, through the track
+-- references we still hold: the old tab is still open, its tracks are alive.
+function check_project_switch(now)
+  if not R.EnumProjects then return end
+  if R.EnumProjects(-1) == S.binds_proj then return end
+  local old = S.proj
+  S.proj = R.EnumProjects(-1)
+  leave_project(old)
+  reset_holds()             -- buttons still held from the previous tab must not act in this one
+  S.markers, S.tinted, S.sp_owned, S.tcache = {}, {}, {}, {}
+  S.anchor_guid, S.sig = nil, ""
+  S.learn_key = nil         -- an armed learn referred to the previous project
+  S.learn_snap = nil
+  S.pending_page_at = nil   -- a plain Send All tap must not fire in the new tab
+  S.last_tap = -100
+  S.solo_snap = nil
+  S.solo_tap_t = -100
+  S.tsend = {}              -- per-track send choices referred to the previous project
+  burst_reset()
+  cleanup_stale_spacers()   -- tagged leftovers in the project that is current now
+  load_binds()              -- also stores the new project in S.binds_proj
+  S.proj = S.binds_proj
+  reset_picks()
+  rebuild(now)
+  S.sig_t = now             -- a new bank: the markers wait for it to settle
+  S.sp_dirty = true
+  dbg("project changed")
+end
+
+-- Is the project tab `p` still open? REAPER never answers nil in the middle
+-- of the list; the same pointer at two indexes means we cannot tell (nil).
+function project_open(p)
+  if not R.EnumProjects then return true end
+  local seen = {}
+  for i = 0, 511 do
+    local q = R.EnumProjects(i)
+    if q == nil then return seen[p] == true end
+    if seen[q] then return nil end
+    seen[q] = true
+  end
+  return seen[p] == true
+end
+
+-- Re-find a stored track reference inside the project list of `proj` without
+-- ever dereferencing the stored pointer itself.
+function refind(proj, tr)
+  for i = 0, R.CountTracks(proj) - 1 do
+    local t = R.GetTrack(proj, i)
+    if t == tr then return t end
+  end
+end
+
+-- Undo our marks in the project tab we are leaving. When the old track list
+-- is readable, every stored reference is re-found in it and validated against
+-- that project (ValidatePtr2 with project 0 answers for the CURRENT tab, not
+-- for `old`); an unreadable list (open == nil) leaves only today's trusted
+-- references. One failing track never stops the others, and the project is
+-- flagged dirty only when something was actually undone.
+function leave_project(old)
+  if old == nil then return end
+  local open = project_open(old)
+  if open == false then
+    S.markers, S.tinted, S.sp_owned = {}, {}, {}   -- the tab is closed: drop references, no access
+    R.SetExtState("MidiMixLua", "spacers", "", true)   -- forget the saved GUID list: it may hit a same-GUID copy
+    return
+  end
+  local changed = false
+  local function check_ref(tr)
+    if open == nil then return tr end
+    -- refind proves ownership by enumerating the old project's own track list;
+    -- a further ValidatePtr2 would break hosts that answer only for the current project
+    return refind(old, tr)
+  end
+  for g, t in pairs(S.tinted) do
+    pcall(function()
+      local tr = check_ref(t.tr)
+      if tr and restore_color(g, tr) then changed = true end
+    end)
+  end
+  for _, which in ipairs({ "top", "bottom" }) do
+    local m = S.markers[which]
+    if m then
+      pcall(function()
+        local tr = check_ref(m.tr)
+        if tr and remove_marker(which, old, tr) then changed = true end
+      end)
+    end
+  end
+  for _, tr in pairs(S.sp_owned) do
+    pcall(function()
+      local t = check_ref(tr)
+      if not t then return end
+      set_info(t, "I_SPACER", 0)
+      if info(t, "I_SPACER") == 0 then tag_set(t, "midimix_spacer", ""); changed = true end   -- write did not take: the tag cleans it later
+    end)
+  end
+  R.SetExtState("MidiMixLua", "spacers", "", true)   -- cleaned properly: forget the saved GUID list
+  if changed and R.MarkProjectDirty then pcall(R.MarkProjectDirty, old) end
+  S.markers, S.tinted, S.sp_owned = {}, {}, {}
 end
 
 function update_spacers()
@@ -322,10 +428,9 @@ function update_spacers()
     if after then want[guid(after)] = after end
   end
   local changed = false
-  for g in pairs(S.sp_owned) do
+  for g, tr in pairs(S.sp_owned) do
     if not want[g] then
-      local tr = find_track(g)
-      if tr then set_info(tr, "I_SPACER", 0); tag_set(tr, "midimix_spacer", "") end
+      if valid(tr) then set_info(tr, "I_SPACER", 0); tag_set(tr, "midimix_spacer", "") end
       S.sp_owned[g] = nil
       changed = true
     end
@@ -342,7 +447,7 @@ function update_spacers()
           return
         end
       end
-      S.sp_owned[g] = true
+      S.sp_owned[g] = tr
       changed = true
     end
   end
@@ -400,11 +505,20 @@ function solo_restore(snap)
   end
 end
 
+-- Does the strip have a target for the current Rec row mode? In send mute
+-- mode a strip without a send on the page has none, and must not take part.
+function rec_has_target(tr)
+  if S.rec_mode == 2 then return send_index(tr) ~= nil end
+  return true
+end
+
 function bank_rec_toggle()
-  local any, all = false, true
-  each_strip(function(tr) any = true; if not rec_state(tr) then all = false end end)
-  if not any then return end
-  each_strip(function(tr) rec_set(tr, not all) end)
+  local strips = {}
+  each_strip(function(tr) if rec_has_target(tr) then strips[#strips + 1] = tr end end)
+  if #strips == 0 then return end
+  local all = true
+  for _, tr in ipairs(strips) do if not rec_state(tr) then all = false end end
+  for _, tr in ipairs(strips) do rec_set(tr, not all) end
 end
 
 function clear_all_solo()
@@ -443,7 +557,7 @@ function next_track_send(tr)
   S.flash_page = new + 1
   S.flash_until = R.time_precise() + CFG.page_flash_s
   reset_picks()
-  dbg("track send", strip, "->", new + 1, "of", n)
+  dbg("track send", guid(tr), "->", new + 1, "of", n)
 end
 
 function set_toolbar()
@@ -453,14 +567,28 @@ function set_toolbar()
   end
 end
 
-function toggle_enabled(why)
-  dbg("toggle_enabled:", why or "?", "->", not S.enabled)
-  S.enabled = not S.enabled
+-- All held buttons and one-shot state are forgotten: after the input came
+-- back we cannot know whether the buttons are still physically held, so no
+-- release action is simulated either.
+function reset_holds()
   S.solo_held, S.solo_used = false, false
+  S.solo_snap = nil
+  S.solo_tap_t = -100
   S.rec_held, S.rec_used, S.rec_tr = nil, false, nil
   S.bank_down = { [-1] = false, [1] = false }
   S.bank_used = { [-1] = false, [1] = false }
+  S.bank_t = { [-1] = -100, [1] = -100 }
+  S.sa_down, S.sa_trig, S.sa_t = false, false, -100
+  S.master_touched = false
+  S.pending_page_at = nil
+  S.last_tap = -100
   reset_picks()
+end
+
+function toggle_enabled(why)
+  dbg("toggle_enabled:", why or "?", "->", not S.enabled)
+  S.enabled = not S.enabled
+  reset_holds()
   S.sp_dirty = true
   set_toolbar()
   dbg(S.enabled and "enabled" or "disabled (controller detached from tracks)")

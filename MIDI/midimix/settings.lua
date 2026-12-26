@@ -61,12 +61,13 @@ CFG = {
   separator_max_h = 30,        -- an EMPTY track whose height was set by hand (I_HEIGHTOVERRIDE) to at most this many px is a separator; 0 = off
   debug = false,               -- write events to midimix_log.txt (resource folder)
 
-  -- If Send All sends its own note, put it here (the probe script tells you).
+  -- If Send All sends its own note, put it here (the probe script tells you): then
+  --   tap = Mixer/Instrument mode, hold (hold_s) = controller on/off.
   -- If nil, Send All is detected by its CC "dump" (a burst of CCs), and then:
-  --   tap = next send, double tap = on/off.
+  --   tap = Mixer/Instrument mode, double tap = controller on/off; a hold is not detected.
   send_all_note = nil,
   burst_min = 20,              -- how many different CCs within burst_window count as a dump
-  burst_window = 0.15,
+  burst_window = 0.15,         -- a suspicious start (3+ different CCs) is held this long since its LAST new CC; without growth it is then applied as normal movement. A single unconfirmed CC (the possible head of a dump, any mode) is held the same time before it is applied
   double_tap_s = 0.5,
 
   -- Factory MidiMix layout (channel 1). Verify with the probe script.
@@ -233,13 +234,13 @@ S = {
   bank_t = { [-1] = 0, [1] = 0 },
   bank_down = { [-1] = false, [1] = false }, bank_used = { [-1] = false, [1] = false },
   sa_down = false, sa_t = 0, sa_trig = false,
-  burst_t0 = -100, burst_seen = {}, burst_cnt = 0, burst_fired = false,
+  burst = { st = "idle", t0 = -100, seen = {}, buf = {}, ["until"] = 0 }, moving = {}, midi_flush = false,
   last_tap = -100, pending_page_at = nil,
   send_page = 1, page_count = 1, page_names = {}, flash_until = 0, flash_page = 1,
   tsend = {}, rec_held = nil, rec_tr = nil, rec_used = false, anim = nil,
   led = {}, led_t = -100,
   sp_owned = {}, sp_dirty = true, sp_checked = false,
-  mode = "mixer", binds = {}, bind_res = {}, learn_key = nil, learn_mode = false, mode_flash = nil, binds_proj = nil,
+  mode = "mixer", binds = {}, bind_res = {}, learn_key = nil, learn_mode = false, mode_flash = nil, binds_proj = nil, proj = nil,
   meters = {}, markers = {}, tinted = {}, tint_full = false, sig_t = -100,
   rec_mode = 1, mode_flash_until = 0, solo_tap_t = -100,
   slots = {}, types = {}, manual = {}, tcache = {},

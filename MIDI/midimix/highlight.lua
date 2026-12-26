@@ -24,14 +24,44 @@ end
 
 function valid(tr) return tr and (not R.ValidatePtr2 or R.ValidatePtr2(0, tr, "MediaTrack*")) end
 
-function remove_marker(which)
+function remove_marker(which, proj, tr)
   local m = S.markers[which]
   S.markers[which] = nil
-  if m and valid(m.tr) then
-    R.DeleteTrack(m.tr)
+  local target = tr or (m and m.tr)
+  -- marker_deletable validates the pointer against the right project (proj or current)
+  if m and target and marker_deletable(target, proj) then
+    R.DeleteTrack(target)
     R.TrackList_AdjustWindows(false)
     S.sp_dirty = true
+    return true
   end
+  return false
+end
+
+-- May we delete this marker track? Only our own pristine empty ones: anything
+-- the user has put on it (items, FX, sends, ...) or changed makes it theirs.
+function marker_check(tr, proj)
+  if R.ValidatePtr2 and not R.ValidatePtr2(proj or 0, tr, "MediaTrack*") then return false end
+  if not tag_get(tr, "midimix_marker") then return false end
+  local g = tag_get(tr, "midimix_marker_guid")
+  if g and g ~= guid(tr) then return false end     -- an inherited label on a copy
+  local _, name = R.GetTrackName(tr, "")
+  if name ~= "MidiMix \u{25BC}" and name ~= "MidiMix \u{25B2}" then return false end
+  -- only a confirmed zero passes: an API error counts as "not ours"
+  if safe(R.CountTrackMediaItems, tr) ~= 0 then return false end
+  if safe(R.TrackFX_GetCount, tr) ~= 0 then return false end
+  if safe(R.TrackFX_GetRecCount, tr) ~= 0 then return false end          -- input FX
+  if safe(R.GetTrackNumSends, tr, 0) ~= 0 then return false end
+  if safe(R.GetTrackNumSends, tr, -1) ~= 0 then return false end
+  if safe(R.GetTrackNumSends, tr, 1) ~= 0 then return false end
+  if safe(R.CountTrackEnvelopes, tr) ~= 0 then return false end
+  if info(tr, "I_FOLDERDEPTH") ~= 0 then return false end
+  return true
+end
+
+function marker_deletable(tr, proj)
+  local ok, res = pcall(marker_check, tr, proj)
+  return ok and res == true
 end
 
 function make_marker(which, idx, label)
@@ -55,6 +85,7 @@ function make_marker(which, idx, label)
   R.GetSetMediaTrackInfo_String(tr, "P_TCP_LAYOUT", tcp, true)
   R.GetSetMediaTrackInfo_String(tr, "P_MCP_LAYOUT", mcp, true)
   tag_set(tr, "midimix_marker", "1")
+  tag_set(tr, "midimix_marker_guid", guid(tr))
   return tr
 end
 
@@ -99,13 +130,15 @@ function update_markers(now)
 end
 
 -- tint the tracks of the bank; the original colour is kept in the track (P_EXT) and restored
-function restore_color(g)
+function restore_color(g, tr)
   local t = S.tinted[g]
   S.tinted[g] = nil
-  if not t or not valid(t.tr) then return end
-  if info(t.tr, "I_CUSTOMCOLOR") == t.set then set_info(t.tr, "I_CUSTOMCOLOR", t.orig) end  -- unless the user recoloured it meanwhile
-  tag_set(t.tr, "midimix_origcolor", "")
+  if not t or not tr then return false end
+  local wrote = false
+  if info(tr, "I_CUSTOMCOLOR") == t.set then set_info(tr, "I_CUSTOMCOLOR", t.orig); wrote = true end  -- unless the user recoloured it meanwhile
+  if tag_get(tr, "midimix_origcolor") then tag_set(tr, "midimix_origcolor", ""); wrote = true end
   R.TrackList_AdjustWindows(false)
+  return wrote
 end
 
 -- Which tracks are tinted right now. With "Fill animation" on and the
@@ -132,11 +165,13 @@ end
 
 function update_colors(now, forced)
   local want = forced or color_want(now)
-  for g in pairs(S.tinted) do if not want[g] then restore_color(g) end end
+  for g, t in pairs(S.tinted) do
+    if not want[g] and valid(t.tr) then restore_color(g, t.tr) end
+  end
   local col, a = CFG.marker_color, clamp(CFG.highlight_tint, 0, 1)
   for g, tr in pairs(want) do
     local t = S.tinted[g]
-    if t and (t.a ~= a or t.c1 ~= col[1] or t.c2 ~= col[2] or t.c3 ~= col[3]) then restore_color(g) end  -- strength or colour changed
+    if t and valid(t.tr) and (t.a ~= a or t.c1 ~= col[1] or t.c2 ~= col[2] or t.c3 ~= col[3]) then restore_color(g, t.tr) end  -- strength or colour changed
     if not S.tinted[g] then
       local orig = info(tr, "I_CUSTOMCOLOR")
       local r0, g0, b0 = 96, 96, 96                  -- tracks without their own colour: start from grey

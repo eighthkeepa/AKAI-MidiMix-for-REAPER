@@ -1,5 +1,5 @@
 -- @description AKAI MidiMix for REAPER
--- @version 0.29
+-- @version 0.30
 -- @author The Eighth
 -- @link GitHub https://github.com/eighthkeepa/AKAI-MidiMix-for-REAPER
 -- @about
@@ -9,6 +9,13 @@
 -- @provides
 --   [nomain] midimix/*.lua
 -- @changelog
+--   Fixed unintended mixer and FX changes when pressing Send All.
+--   Improved MIDI handling and recovery after USB reconnection.
+--   Fixed FX mappings after rearranging plugins.
+--   Fixed bank highlighting and controller state across project tabs.
+--   Improved marker track protection and send mute behavior.
+--   Added support for control-only MIDI inputs.
+--   Closing the window now stops the script.
 --   0.29: the color highlight animation is back as an opt-in "Fill animation" setting (off by default): on start the bank fills strip by strip during the LED circle, on exit the tint follows the blink phases
 --   0.28: removed the animated color highlight; the color tint is instant again (as in 0.26)
 --   0.26: device scan every second, so the window notices an unplug within about 1 s; how fast REAPER itself notices the unplug can still vary by system
@@ -21,7 +28,7 @@
 --   0.19: mixer window redesigned in the style of the Akai MPC mixer, level meters, strip frames, modules in midimix/
 
 --[[
-  AKAI MidiMix for REAPER - version 0.29
+  AKAI MidiMix for REAPER - version 0.30
 
   Not verified on every setup. If something is off, run AKAI MidiMix probe.lua first:
   it shows which notes and CCs your MidiMix actually sends.
@@ -33,8 +40,8 @@
     * Mute and Rec arm for every track
     * Solo (hold) + Mute N = solo that track; Solo tap = solo the whole bank
     * Solo + Rec = rec arm the whole bank; Solo + Bank = shift the bank by 1 track
-    * both Bank buttons together = switch the whole bank to stereo pan
-    * Send All tap = next send; Send All hold ~1 s = controller on/off
+    * both Bank buttons together = play/stop in Instrument mode; in Mixer mode = stereo pan for the bank, only if allow_panmode_change is on
+    * Send All tap = Mixer/Instrument mode; Send All double tap = controller on/off (a hold works only if send_all_note is set)
     * soft takeover (pickup) for knobs and faders
     * LEDs and a window (needs ReaImGui; without it everything works, just no window)
     * spacers above and below the bank
@@ -74,6 +81,7 @@ local _ENV = ENV
 
 local function tick()
   local now = R.time_precise()
+  check_project_switch(now)   -- another project tab became current: clean up and rebuild before anything touches it
   if not strips_valid() then rebuild(now) end  -- a track was deleted: rebuild the bank right away
   if now - S.last_scan > 1 then scan_devices(now) end
   poll_midi(now)
@@ -93,7 +101,6 @@ local function tick()
   update_markers(now)
   update_colors(now)
   learn_tick(now)
-  if now - (S.proj_poll or 0) > 1 then S.proj_poll = now; reload_binds_if_project_changed() end
   if S.sp_dirty then update_spacers() end
   update_leds(now)
 end
@@ -166,6 +173,7 @@ local function loop()
 end
 
 load_binds()
+S.proj = S.binds_proj
 cleanup_stale_spacers()
 scan_devices(R.time_precise())
 if not S.device_ok then say("MidiMix not found. Plug it in and enable its input and output in Preferences > MIDI Devices.") end

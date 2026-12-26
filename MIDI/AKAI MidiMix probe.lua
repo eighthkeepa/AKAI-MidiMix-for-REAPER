@@ -1,21 +1,29 @@
 -- @description AKAI MidiMix probe
--- @version 0.3
+-- @version 0.4
 -- @author The Eighth
--- @about Checks which notes and CCs the Akai MidiMix sends and lights its LEDs one by one.
+-- @about Checks which notes and CCs the Akai MidiMix sends and lights its LEDs one by one. Also monitors MIDI ports for 30 seconds (unplug/replug test).
 -- @changelog
+--   Added a 30-second MIDI port monitor to help diagnose connection issues.
+--   Improved device detection after unplugging and reconnecting the controller.
+--   Added support for control-only MIDI inputs.
+--   The LED test now runs only when the MIDI output is available.
 --   0.3: renamed to "AKAI MidiMix probe"
 --   0.2: all text in English
 --   0.1: first version
 
 --[[
-  AKAI MidiMix probe, version 0.3
+  AKAI MidiMix probe, version 0.4
 
   What it does:
     1. Lists the MIDI devices and finds the MidiMix.
-    2. Lights the LEDs one by one (notes 1..30), 0.4 s each. Watch which ones light up.
-    3. Prints every event from the MidiMix: what was pressed/turned, note/CC number, value.
-    4. Spots a "dump" (many CCs at once): that is what the Send All button does.
-    5. Writes everything to the REAPER console and to midimix_probe_log.txt
+    2. Monitors all MIDI ports for 30 seconds: once per second it prints each
+       port's index, name and present flag. Unplug the MidiMix during this
+       window and plug it back in; the log shows whether the flag flips and
+       whether the port index changes.
+    3. Lights the LEDs one by one (notes 1..30), 0.4 s each. Watch which ones light up.
+    4. Prints every event from the MidiMix: what was pressed/turned, note/CC number, value.
+    5. Spots a "dump" (many CCs at once): that is what the Send All button does.
+    6. Writes everything to the REAPER console and to midimix_probe_log.txt
        (REAPER resource folder: Options > Show REAPER resource path).
 
   Before you run it: Preferences > MIDI Devices. Enable the MidiMix as input
@@ -65,11 +73,12 @@ do
   known["n27"] = "Solo"
 end
 
-out("=== AKAI MidiMix probe v0.3 ===")
+out("=== AKAI MidiMix probe v0.4 ===")
 out(os.date("%Y-%m-%d %H:%M:%S"))
 
 local in_ok, out_idx = {}, nil
 local function dev_name(i)
+  i = (i or -1) & 0xFFFF   -- 0x10000 is set when the input is enabled for control messages only
   local ok, name = R.GetMIDIInputName(i, "")
   return ok and name or ("(device " .. tostring(i) .. ")")
 end
@@ -100,12 +109,81 @@ local function send(b1, b2, b3)
   if out_idx ~= nil then R.StuffMIDIMessage(16 + out_idx, b1, b2, b3) end
 end
 
--- LED test
+-- LED test (starts after the monitor window below)
 local LED_FIRST, LED_LAST, LED_STEP = 1, 30, 0.4
 local led_note, led_t = LED_FIRST - 1, R.time_precise()
 local led_done = out_idx == nil
-if not led_done then
-  out("-- LED test: watch the device. The note number is printed when an LED is lit.")
+
+---------------------------------------------------------------------------
+-- DIAGNOSTIC MONITOR: 30 s, once per second every MIDI port with its index,
+-- name and present flag. Unplug and replug the MidiMix during this window:
+-- the log shows whether the flag flips and whether the port index moves.
+-- After the window the device is searched by name again.
+---------------------------------------------------------------------------
+local MONITOR_S, MONITOR_STEP = 30, 1
+local mon_t0 = R.time_precise()
+local mon_next = mon_t0 + MONITOR_STEP
+local mon_done = false
+local mon_intro = false
+local mon_prev = { input = {}, output = {} }   -- snapshot of the previous second
+
+local function monitor_tick(now)
+  if now < mon_next then return end
+  mon_next = now + MONITOR_STEP
+  local t = now - mon_t0
+  for _, kind in ipairs({ "input", "output" }) do
+    local num = kind == "input" and R.GetNumMIDIInputs or R.GetNumMIDIOutputs
+    local name_of = kind == "input" and R.GetMIDIInputName or R.GetMIDIOutputName
+    local snap = {}
+    for i = 0, num() - 1 do
+      local ok, nm = name_of(i, "")
+      snap[i] = {
+        present = ok == true,
+        -- NOTE: `ok and nm and nm:lower():find(MATCH)` yields false/false, and
+        -- `false ~= nil` is true — a disabled port would look like a hit
+        hit = ok == true and type(nm) == "string" and nm:lower():find(MATCH) ~= nil,
+      }
+      -- absent ports with an empty name carry no information: skip the noise
+      if snap[i].present or (nm and nm ~= "") then
+        local tag = snap[i].hit and "  <== MidiMix" or ""
+        out(string.format("%8.3f  MONITOR %-6s [%d] present=%-5s %s%s",
+          t, kind, i, tostring(snap[i].present), tostring(nm), tag))
+        local p = mon_prev[kind][i]
+        if p and (p.present ~= snap[i].present or p.hit ~= snap[i].hit) then
+          out(string.format("         >> %s [%d]: present %s -> %s, MidiMix %s -> %s", kind, i,
+            tostring(p.present), tostring(snap[i].present), tostring(p.hit), tostring(snap[i].hit)))
+        end
+      end
+    end
+    mon_prev[kind] = snap
+  end
+  if now - mon_t0 >= MONITOR_S then
+    mon_done = true
+    -- the port index may have changed: search the device by name again
+    in_ok, out_idx = {}, nil
+    for i = 0, R.GetNumMIDIInputs() - 1 do
+      local ok, nm = R.GetMIDIInputName(i, "")
+      if ok and nm and nm:lower():find(MATCH) then in_ok[i] = true end
+    end
+    for i = 0, R.GetNumMIDIOutputs() - 1 do
+      local ok, nm = R.GetMIDIOutputName(i, "")
+      if ok and nm and nm:lower():find(MATCH) and out_idx == nil then out_idx = i end
+    end
+    led_done = out_idx == nil   -- the output may have appeared or disappeared during the monitor
+    local ins = {}
+    for i in pairs(in_ok) do ins[#ins + 1] = i end
+    table.sort(ins)
+    out(string.format("-- Monitor finished (%.0f s). By name: input %s, output %s.",
+      MONITOR_S,
+      #ins > 0 and "[" .. table.concat(ins, ",") .. "]" or "not found",
+      out_idx ~= nil and ("[" .. out_idx .. "]") or "not found"))
+    led_t = now   -- the LED test starts now, not 30 seconds ago
+    if not led_done then
+      out("-- LED test: watch the device. The note number is printed when an LED is lit.")
+    else
+      out("-- LED test skipped: MidiMix output not found. Now press buttons and turn knobs.")
+    end
+  end
 end
 
 -- Reading events
@@ -131,6 +209,14 @@ end
 
 local function tick()
   local now = R.time_precise()
+  if not mon_done then
+    if not mon_intro then
+      mon_intro = true
+      out(string.format("-- Diagnostic monitor for %.0f s, one line per second. Unplug and replug the MidiMix now if you test that.", MONITOR_S))
+    end
+    monitor_tick(now)
+    return
+  end
 
   -- LEDs
   if not led_done and now - led_t >= LED_STEP then
@@ -154,7 +240,7 @@ local function tick()
     if not seq or seq == 0 then break end
     if idx == 0 then newest = seq end
     if seq <= last_seq then break end
-    evs[#evs + 1] = { buf = buf, dev = dev }
+    evs[#evs + 1] = { buf = buf, dev = (dev or -1) & 0xFFFF }
   end
   if newest then last_seq = newest end
 

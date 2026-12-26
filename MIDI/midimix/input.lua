@@ -95,6 +95,7 @@ function on_note(note, down, now)
         S.solo_used = true
       end
     else
+      if not S.solo_held then return end       -- stale release (e.g. after input loss): inert
       S.solo_held = false
       if not S.solo_used then
         if CFG.rec_modes and S.solo_snap and now - S.solo_tap_t <= CFG.double_tap_s then
@@ -122,6 +123,7 @@ function on_note(note, down, now)
         S.bank_used[d], S.bank_used[-d] = true, true
       end
     else
+      if not S.bank_down[d] then return end    -- stale release (e.g. after input loss): inert
       S.bank_down[d] = false
       if d == 1 then master_layer_release() end
       if not S.bank_used[d] then
@@ -157,19 +159,248 @@ function on_sendall_burst(now)
   end
 end
 
-function track_burst(cc, now)
-  if CFG.send_all_note then return end
-  if now - S.burst_t0 > CFG.burst_window then
-    S.burst_t0, S.burst_seen, S.burst_cnt, S.burst_fired = now, {}, 0, false
+---------------------------------------------------------------------------
+-- SEND ALL WITHOUT ITS OWN NOTE: collect / classify / apply
+-- The device sends the positions of all controls as a "dump" of CCs; a real
+-- dump must change nothing, a plain Send All tap must fire once, and normal
+-- movement must keep working with no extra latency. A 1–2 CC head of a split
+-- dump is parked in the "lead" state, in either mode. It is released on the
+-- first CC-less poll only when it is confirmed as movement (a continuation
+-- inside burst_window); every other lead waits for classification or for the
+-- window, like a hold, so no parameter is written before the dump is known. A
+-- confirmed lead replays one message per poll: one poll of latency, no pairs.
+---------------------------------------------------------------------------
+BURST_HINT = 3   -- a tick with this many different CCs may be the start of a dump
+
+function burst_reset()
+  S.burst = { st = "idle", t0 = -100, seen = {}, buf = {}, n = 0, ["until"] = 0 }
+  S.moving = {}
+end
+
+-- A hold older than burst_window turns out to be movement: replay it in order.
+function burst_expire(now)
+  local b = S.burst
+  if b.st == "hold" and now - b.t0 > CFG.burst_window then
+    for _, e in ipairs(b.buf) do midi_apply(e, now) end
+    burst_reset()
   end
-  if not S.burst_seen[cc] then
-    S.burst_seen[cc] = true
-    S.burst_cnt = S.burst_cnt + 1
-    if S.burst_cnt >= CFG.burst_min and not S.burst_fired then
-      S.burst_fired = true
-      on_sendall_burst(now)
+end
+
+-- distinct CC numbers of this tick, in order of first appearance
+local function tick_ccs(evs)
+  local seen, out = {}, {}
+  for _, e in ipairs(evs) do
+    if e.t == 0xB0 and not seen[e.a] then seen[e.a] = true; out[#out + 1] = e.a end
+  end
+  return out
+end
+
+local function repeated_cc(evs)           -- a CC number occurs 2+ times in the tick
+  local n = {}
+  for _, e in ipairs(evs) do
+    if e.t == 0xB0 then
+      if n[e.a] then return true end
+      n[e.a] = true
     end
   end
+  return false
+end
+
+function lead_moving(ccs, now)                  -- every CC confirmed by a continuation inside burst_window
+  for _, cc in ipairs(ccs) do
+    local t = S.moving[cc]
+    if not t or now - t > CFG.burst_window then return false end
+  end
+  return true
+end
+
+-- Solo notes buffered in lead count: not applied yet
+function lead_structural()
+  local solo = S.solo_held
+  for _, e in ipairs(S.burst.buf) do
+    if e.t == 0xB0 then
+      if solo then
+        local c = cc_of[e.a]; local k = c and c.kind
+        if k == "mid" or (S.mode == "instrument" and (k == "top" or k == "bot")) then return true end
+      end
+    elseif note_of[e.a] and note_of[e.a].kind == "solo" then solo = e.t == 0x90 and e.b > 0 end
+  end
+  return false
+end
+
+-- the CC event that completes the dump count (modifiers are read there, in event order)
+local function fire_index(evs, min)
+  local seen = {}
+  local n = 0
+  for i, e in ipairs(evs) do
+    if e.t == 0xB0 and not seen[e.a] then
+      seen[e.a] = true
+      n = n + 1
+      if n >= min then return i end
+    end
+  end
+end
+
+-- Decides what this tick of MIDI events means. Returns a plan:
+--   live    = apply everything as normal movement
+--   drop    = CC numbers to skip (they still update S.phys)
+--   replay  = buffered events to apply before this tick's events
+--   fire_at = 0 (fire now, after replay) or the index of the completing CC
+function classify_burst(evs, now)
+  local b = S.burst
+  local ccs = tick_ccs(evs)
+  local nd = #ccs
+  local plan = { drop = {} }
+  for _ = 1, 2 do
+    if b.st == "idle" then
+      if nd >= CFG.burst_min then                    -- a full dump in one tick
+        for _, cc in ipairs(ccs) do plan.drop[cc] = true end
+        plan.fire_at = fire_index(evs, CFG.burst_min)
+        b.st = "tail"
+        b.seen = {}
+        b.n = nd
+        for _, cc in ipairs(ccs) do b.seen[cc] = true end
+        b.buf = {}
+        b["until"] = now + CFG.burst_window
+        return plan
+      elseif nd >= BURST_HINT then                   -- maybe a dump: hold for a moment
+        b.st = "hold"
+        b.t0 = now
+        b.seen = {}
+        b.n = nd
+        for _, cc in ipairs(ccs) do b.seen[cc] = true end
+        b.buf = {}
+        for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+        plan.skip = true
+        return plan
+      elseif nd > 0 and not repeated_cc(evs) then    -- 1–2 CCs, no continuation inside the tick
+        b.st = "lead"                                -- parked until confirmed by a continuation,
+        b.t0 = now                                   -- or until the window is over
+        b.seen = {}
+        b.n = nd
+        for _, cc in ipairs(ccs) do b.seen[cc] = true end
+        b.buf = {}
+        for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+        b.confirmed = lead_moving(ccs, now)
+        plan.skip = true
+        return plan
+      end
+      plan.live = true
+      return plan
+    elseif b.st == "hold" or b.st == "lead" then
+      if nd == 0 then                                -- a tick without CCs: a hold keeps its notes,
+        -- a lead is released here when it is confirmed movement (unless it is structural)
+        -- or the window is over
+        if b.st == "lead" and (now - b.t0 > CFG.burst_window
+            or (not lead_structural() and b.confirmed)) then
+          plan.replay = b.buf; b.buf = {}; b.st = "idle"; plan.live = true; return plan
+        end
+        for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+        plan.skip = true
+        return plan
+      end
+      if b.st == "lead" then
+        local nnew, cont = 0, false
+        for _, cc in ipairs(ccs) do if not b.seen[cc] then nnew = nnew + 1 else cont = true end end
+        if nnew < BURST_HINT and (cont or repeated_cc(evs)) then     -- a buffered CC keeps moving: confirmed
+          for _, cc in ipairs(ccs) do if b.seen[cc] then S.moving[cc] = now end end
+          plan.replay = b.buf
+          if repeated_cc(evs) then b.buf = {}; b.st = "idle"; plan.live = true   -- pair inside one tick: live, as before
+          else                                                           -- one poll of latency, one message per poll
+            b.t0 = now; b.seen = {}; b.n = nd
+            for _, cc in ipairs(ccs) do b.seen[cc] = true end
+            b.buf = {}; for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+            b.confirmed = lead_moving(ccs, now); plan.skip = true
+          end
+          return plan
+        end
+      end
+      local grew = false
+      for _, cc in ipairs(ccs) do
+        if not b.seen[cc] then grew = true; b.seen[cc] = true; b.n = b.n + 1 end
+      end
+      if grew then b.t0 = now end                    -- the dump is still arriving
+      if b.n >= CFG.burst_min then                   -- recognized: it was a dump
+        for cc in pairs(b.seen) do plan.drop[cc] = true end
+        for _, e in ipairs(b.buf) do
+          if e.t == 0xB0 then S.phys[e.a] = e.b end
+        end
+        -- chronologically exact: notes pressed before the first buffered CC
+        -- run before the fire (so the fire sees the modifier), notes that came
+        -- after a buffered CC run after it (so the fire consumes their usage)
+        local pre, post, seen_cc = {}, {}, false
+        for _, e in ipairs(b.buf) do
+          if e.t == 0xB0 then seen_cc = true
+          elseif seen_cc then post[#post + 1] = e
+          else pre[#pre + 1] = e end
+        end
+        plan.replay, plan.replay_post = pre, post
+        plan.fire_at = 0
+        b.st = "tail"
+        b.buf = {}
+        b["until"] = now + CFG.burst_window
+        return plan
+      elseif not grew then                           -- CCs again but no new ones: movement after all
+        plan.replay = b.buf
+        b.buf = {}
+        b.st = "idle"
+        plan.live = true
+        return plan
+      end                                            -- else: still growing, keep buffering
+      if b.st == "lead" and b.n >= BURST_HINT then b.st = "hold" end
+      for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
+      plan.skip = true
+      return plan
+    end
+    -- tail: the window after a recognized dump; a tick without CCs does not
+    -- end it, only the timeout (extended only by newly absorbed CCs) does
+    local reps = {}
+    for _, cc in ipairs(ccs) do if b.seen[cc] then reps[#reps + 1] = cc end end
+    if now > b["until"] or #reps >= BURST_HINT then
+      b.st = "idle"                                  -- expired / a new dump or a new sequence
+      b.seen = {}
+      b.n = 0
+      b.buf = {}
+      if nd == 0 then                                -- expired on a quiet tick
+        plan.live = true
+        return plan
+      end
+      -- classify afresh on the next loop pass
+    else
+      -- unseen CCs are absorbed (the tail of the dump), repeats and notes are live
+      local absorbed = false
+      for _, cc in ipairs(ccs) do
+        if not b.seen[cc] then b.seen[cc] = true; b.n = b.n + 1; plan.drop[cc] = true; absorbed = true end
+      end
+      if absorbed then b["until"] = now + CFG.burst_window end
+      if #reps == 0 or repeated_cc(evs) then return plan end
+      -- 1–2 already-seen CCs, no in-tick repeats: the user is moving a dumped
+      -- control — lead until confirmed (this ends the tail)
+      b.st = "lead"
+      b.t0 = now
+      b.seen = {}
+      b.n = #reps
+      b.confirmed = lead_moving(reps, now)
+      for _, cc in ipairs(reps) do b.seen[cc] = true end
+      b.buf = {}
+      for _, e in ipairs(evs) do
+        if e.t == 0xB0 and plan.drop[e.a] then S.phys[e.a] = e.b
+        else b.buf[#b.buf + 1] = e end
+      end
+      plan.skip = true
+      return plan
+    end
+  end
+  plan.live = true
+  return plan
+end
+
+-- one decoded MIDI event through the normal path; dropped CCs only move S.phys
+function midi_apply(e, now, drop)
+  if e.t == 0xB0 then
+    if drop and drop[e.a] then S.phys[e.a] = e.b else on_cc(e.a, e.b, now) end
+  elseif e.t == 0x90 then on_note(e.a, e.b > 0, now)
+  elseif e.t == 0x80 then on_note(e.a, false, now) end
 end
 
 function on_cc(cc, val, now)
@@ -178,7 +409,6 @@ function on_cc(cc, val, now)
     dbg("unknown CC", cc, val)
     return
   end
-  track_burst(cc, now)
   local prev = S.phys[cc]
   S.phys[cc] = val
   if not S.enabled then return end
@@ -210,11 +440,13 @@ function on_cc(cc, val, now)
 
   if c.kind == "mid" and S.solo_held then
     -- Solo + middle knob: switch the track to stereo pan (only when the user allowed it)
-    if CFG.allow_panmode_change then set_info(tr, "I_PANMODE", 5) else panmode_change_off() end
+    if not CFG.allow_panmode_change then panmode_change_off() elseif tr_ok(tr) then set_info(tr, "I_PANMODE", 5) end
     S.solo_used = true
     S.picked[key] = nil
     return
   end
+
+  if prev ~= nil and val == prev then return end   -- a repeated position: dump tail or an extreme, never a write
 
   local ad = A[c.kind]
   local cur = ad.get(tr, c)
@@ -256,6 +488,14 @@ end
 -- READING MIDI
 ---------------------------------------------------------------------------
 function poll_midi(now)
+  burst_expire(now)
+  if S.midi_flush then
+    -- the input was lost and came back: skip everything buffered before the loss
+    S.midi_flush = false
+    local seq = R.MIDI_GetRecentInputEvent(0)
+    if seq and seq ~= 0 then S.last_seq = seq end
+    return
+  end
   local newest
   local evs = {}
   for idx = 0, 4095 do
@@ -263,18 +503,37 @@ function poll_midi(now)
     if not seq or seq == 0 then break end
     if idx == 0 then newest = seq end
     if S.last_seq and seq <= S.last_seq then break end
-    if S.last_seq and S.in_idx[dev] and buf and #buf >= 3 then evs[#evs + 1] = buf end
+    -- 0x10000 is set when the input is enabled for control messages only: keep the device number
+    if S.last_seq and S.in_idx[(dev or -1) & 0xFFFF] and buf and #buf >= 3 then evs[#evs + 1] = buf end
   end
   if newest then S.last_seq = newest elseif S.last_seq == nil then S.last_seq = 0 end
 
+  -- decode to a chronological list
+  local decoded = {}
   for k = #evs, 1, -1 do
     local b1, b2, b3 = evs[k]:byte(1, 3)
     local t, ch = b1 & 0xF0, b1 & 0x0F
-    if CFG.midi_channel == nil or ch == CFG.midi_channel then
-      if t == 0xB0 then on_cc(b2, b3, now)
-      elseif t == 0x90 then on_note(b2, b3 > 0, now)
-      elseif t == 0x80 then on_note(b2, false, now) end
+    if (t == 0xB0 or t == 0x90 or t == 0x80) and (CFG.midi_channel == nil or ch == CFG.midi_channel) then
+      decoded[#decoded + 1] = { t = t, a = b2, b = b3 }
     end
+  end
+
+  if CFG.send_all_note then          -- Send All sends its own note: no dump detection needed
+    for _, e in ipairs(decoded) do midi_apply(e, now) end
+    return
+  end
+  local plan = classify_burst(decoded, now)
+  if plan.replay then                      -- buffered events (lead pipeline, pre-fire notes)
+    for _, e in ipairs(plan.replay) do midi_apply(e, now) end
+  end
+  if plan.skip then return end             -- ambiguous start or lead: nothing new applied yet
+  if plan.fire_at == 0 then on_sendall_burst(now) end   -- the fire sees the modifier, and consumes its usage
+  if plan.replay_post then                 -- notes that came after a buffered CC: the fire already used the modifier
+    for _, e in ipairs(plan.replay_post) do midi_apply(e, now) end
+  end
+  for i, e in ipairs(decoded) do
+    if plan.fire_at == i then on_sendall_burst(now) end
+    midi_apply(e, now, plan.drop)
   end
 end
 
