@@ -243,7 +243,8 @@ function classify_burst(evs, now)
       plan.live = true
       return plan
     elseif b.st == "hold" then
-      if nd == 0 then                                -- a tick without CCs does not end a hold
+      if nd == 0 then                                -- a tick without CCs does not end a hold: keep its notes
+        for _, e in ipairs(evs) do b.buf[#b.buf + 1] = e end
         plan.skip = true
         return plan
       end
@@ -429,10 +430,10 @@ function poll_midi(now)
   end
   local plan = classify_burst(decoded, now)
   if plan.skip then return end             -- ambiguous start: held, nothing applied yet
+  if plan.fire_at == 0 then on_sendall_burst(now) end   -- fire consumes modifier usage before buffered notes run
   if plan.replay then
     for _, e in ipairs(plan.replay) do midi_apply(e, now) end
   end
-  if plan.fire_at == 0 then on_sendall_burst(now) end
   for i, e in ipairs(decoded) do
     if plan.fire_at == i then on_sendall_burst(now) end
     midi_apply(e, now, plan.drop)

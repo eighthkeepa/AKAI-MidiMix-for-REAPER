@@ -2186,13 +2186,14 @@ test("E/L3: незавершённые состояния на момент по
   press(st3, SOLO); st3.run(0.1); press(st3, SOLO); st3.run(0.2)
   check(st3.tracks[1].I_SOLO ~= 0, "соло банка не переключилось (снимок пережил потерю)")
   no_errors(st3)
-  -- CC из «hold» прямо перед тиком скана: сброс + пропуск буфера, ничего не применяется
+  -- открытый «hold» сбрасывается при потере входа: CC перед сканом не применяются
   local st4 = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
-  st4.run(0.57)
+  st4.run(0.54)
   st4.cc(BOT[1], 70); st4.run(0.03)                 -- живой CC: физ. положение, не подхвачено
   st4.in_names, st4.out_names = { "Other" }, { "Other" }
   st4.cc(BOT[1], 50); st4.cc(FADER[1], 80); st4.cc(FADER[2], 80); st4.cc(FADER[3], 80)
-  st4.run(0.03)                                     -- тик со сканом: сброс состояния, буфер пропущен
+  st4.run(0.03)                                     -- тик без скана: «hold» открыт
+  st4.run(0.03)                                     -- тик со сканом: сброс состояния, hold выброшен
   st4.run(1.0)
   replug(st4)
   st4.run(1.2)
@@ -2589,6 +2590,49 @@ test("F/T7: закрытие A: сохранённый список GUID не з
   check(C[1].I_SPACER == 1, "после выхода пробел копии слетел")
   check(not tagged(C[1], "midimix_spacer"), "после выхода на пробеле копии наша метка")
   check(#st.violations == 0, "обращения к трекам закрытого A")
+  no_errors(st)
+end)
+
+---------------------------------------------------------------------------
+-- Ноты в тике без CC внутри «hold» не теряются (batch I2)
+---------------------------------------------------------------------------
+test("I/5: Mute в тике без CC внутри hold применяется", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 50); st.cc(FADER[1], 80); st.cc(FADER[2], 80); st.cc(FADER[3], 80)
+  st.tick()                                         -- неоднозначное начало: hold
+  st.note_on(MUTE[1]); st.tick()                    -- тик без CC: нота буферизуется
+  st.note_off(MUTE[1]); st.run(0.5)                 -- hold истекает: буфер проигрывается
+  check(st.tracks[1].B_MUTE == 1, "Mute во время hold потерялся")
+  local st2 = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st2.note_on(MUTE[1]); st2.tick(); st2.note_off(MUTE[1]); st2.run(0.3)
+  check(st2.tracks[1].B_MUTE == 1, "контроль без hold сломался")
+  no_errors(st)
+end)
+
+test("I/6: отпускание Solo в тике без CC не теряется: Solo не залипает", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }" })
+  st.note_on(SOLO); st.run(0.06)
+  for i = 1, 8 do st.cc(FADER[i], 50) end; st.tick()   -- chunk 1: hold
+  st.note_off(SOLO); st.tick()                          -- CC-less hold tick: отпускание буферизуется
+  for i = 1, 8 do st.cc(TOP[i], 30) end; st.tick()      -- chunk 2
+  for i = 1, 8 do st.cc(MID[i], 30) end; st.tick()      -- chunk 3: распознавание дампа
+  for i = 1, 8 do st.cc(BOT[i], 30) end; st.cc(62, 100); st.tick()  -- chunk 4: хвост
+  st.run(0.5)
+  press(st, MUTE[1])                                    -- обычный Mute: глушит трек, а не solo-shift
+  check(st.tracks[1].B_MUTE == 1, "Mute сработал как solo-shift (отпускание Solo потеряно)")
+  for i = 1, 8 do check((st.tracks[i].I_SOLO or 0) == 0, "соло T" .. i .. " от отпускания Solo") end
+  no_errors(st)
+end)
+
+test("I/7: короткое нажатие Bank в тиках без CC внутри hold листает банк", function()
+  local st = setup({ tracks = 20, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 50); st.cc(FADER[1], 80); st.cc(FADER[2], 80); st.cc(FADER[3], 80)
+  st.tick()                                         -- hold
+  st.note_on(BR); st.tick()                         -- CC-less hold tick
+  st.note_off(BR); st.run(0.5)                      -- истечение: буфер проигрывается
+  check(st.mixer_scroll == st.tracks[9], "банк не уехал на страницу 2")
+  press(st, MUTE[1])
+  check(st.tracks[9].B_MUTE == 1, "первая полоса не T9")
   no_errors(st)
 end)
 
