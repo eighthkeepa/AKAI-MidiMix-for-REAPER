@@ -310,6 +310,51 @@ function classify_burst(evs, now)
   return plan
 end
 
+---------------------------------------------------------------------------
+-- PARKED STRUCTURAL ACTIONS
+-- A 1–2 CC head of a split dump must not run unbind or pan-mode switches
+-- right away: they are parked and executed only after the tick stops looking
+-- like the head of a dump (or the park expires).
+---------------------------------------------------------------------------
+function park_action(a, cc, now)
+  local p = S.park
+  if not p then p = { t0 = now, seen = {}, acts = {} }; S.park = p end
+  p.seen[cc] = true
+  p.acts[#p.acts + 1] = a
+end
+
+-- the parked actions really happened
+function park_run()
+  local p = S.park
+  S.park = nil
+  if not p then return end
+  for _, a in ipairs(p.acts) do
+    if a.kind == "unbind" then
+      clear_bind(a.bk)
+    elseif a.kind == "panmode" then
+      if CFG.allow_panmode_change and tr_ok(a.tr) then set_info(a.tr, "I_PANMODE", 5) end
+    end
+  end
+end
+
+-- Decides the fate of the parked actions for this tick. Called right after
+-- classify_burst, before the events are applied.
+function resolve_park(plan, decoded, now)
+  local p = S.park
+  if not p then return end
+  if plan.fire_at then S.park = nil; return end     -- it was a dump head after all
+  if S.burst.st == "hold" then
+    if plan.replay then park_run() end              -- the hold turned out to be movement
+    return                                          -- else keep waiting
+  end
+  local new = false
+  for _, e in ipairs(decoded) do
+    if e.t == 0xB0 and not p.seen[e.a] then p.seen[e.a] = true; new = true end
+  end
+  if new and now - p.t0 <= CFG.burst_window then return end   -- still looks like a dump head
+  park_run()                                        -- no CCs, only repeats, or the window is over
+end
+
 -- one decoded MIDI event through the normal path; dropped CCs only move S.phys
 function midi_apply(e, now, drop)
   if e.t == 0xB0 then
@@ -336,8 +381,8 @@ function on_cc(cc, val, now)
 
   if S.mode == "instrument" and (c.kind == "top" or c.kind == "mid" or c.kind == "bot") then
     local bk = c.kind .. c.strip
-    if S.solo_held then                       -- Solo + knob: forget this binding
-      clear_bind(bk)
+    if S.solo_held then                       -- Solo + knob: forget this binding (parked, not yet executed)
+      park_action({ kind = "unbind", bk = bk }, cc, now)
       S.solo_used = true
       return
     end
@@ -355,11 +400,14 @@ function on_cc(cc, val, now)
 
   if c.kind == "mid" and S.solo_held then
     -- Solo + middle knob: switch the track to stereo pan (only when the user allowed it)
-    if CFG.allow_panmode_change then set_info(tr, "I_PANMODE", 5) else panmode_change_off() end
+    if not CFG.allow_panmode_change then panmode_change_off() end
+    park_action({ kind = "panmode", tr = tr }, cc, now)
     S.solo_used = true
     S.picked[key] = nil
     return
   end
+
+  if prev ~= nil and val == prev then return end   -- a repeated position: dump tail or an extreme, never a write
 
   local ad = A[c.kind]
   local cur = ad.get(tr, c)
@@ -432,10 +480,12 @@ function poll_midi(now)
   end
 
   if CFG.send_all_note then          -- Send All sends its own note: no dump detection needed
+    resolve_park({ drop = {} }, decoded, now)   -- parks still resolve by the normal rules
     for _, e in ipairs(decoded) do midi_apply(e, now) end
     return
   end
   local plan = classify_burst(decoded, now)
+  resolve_park(plan, decoded, now)         -- parked structural actions: run or keep waiting
   if plan.skip then return end             -- ambiguous start: held, nothing applied yet
   if plan.replay then                      -- modifier notes pressed before the first buffered CC
     for _, e in ipairs(plan.replay) do midi_apply(e, now) end

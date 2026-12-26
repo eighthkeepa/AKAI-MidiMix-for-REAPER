@@ -37,6 +37,7 @@ function save_bind(bk)
 end
 
 function clear_bind(bk)
+  if S.binds[bk] == nil then S.picked["fx" .. bk] = nil; return end   -- nothing to clear: no empty write
   S.binds[bk] = nil
   save_bind(bk)
   S.picked["fx" .. bk] = nil

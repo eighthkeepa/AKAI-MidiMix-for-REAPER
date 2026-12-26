@@ -2063,9 +2063,9 @@ test("D/F2: вставка/удаление/подмена FX: молчание,
   local fx = st.tracks[2].fxlist
   local w0 = fxw(st)
   table.insert(fx, 1, { guid = "{FX0}", name = "New", params = { { name = "p1", val = 0.5 } } })
-  st.cc(TOP[1], 64); st.run(0.24)
+  st.cc(TOP[1], 65); st.run(0.24)
   check(fx[1].params[1].val == 0.5, "вставленный перед FX плагин изменён")
-  check(math.abs(fx[2].params[1].val - 64 / 127) < 1e-6, "после вставки исходный не управляется")
+  check(math.abs(fx[2].params[1].val - 65 / 127) < 1e-6, "после вставки исходный не управляется")
   check(fxw(st) > w0, "записей нет")
   -- удаление целевого плагина: молчание, привязка в проекте цела
   local w1 = fxw(st)
@@ -2764,6 +2764,143 @@ test("R2/B: ошибка записи у одного трека не мешае
   check(bad.I_SPACER == 1 and tagged(bad, "midimix_spacer"), "падающий трек должен остаться помеченным")
   check(good.I_SPACER == 0 and not tagged(good, "midimix_spacer"), "второй помеченный пробел не почищен")
   no_errors(st)
+end)
+
+---------------------------------------------------------------------------
+-- R2/C: голова из 1–2 CC расщеплённого дампа не доходит до живого пути
+---------------------------------------------------------------------------
+local KIT_IDS = {}
+do
+  for _, start in ipairs(TOP) do
+    for d = 0, 3 do KIT_IDS[#KIT_IDS + 1] = start + d end
+  end
+  KIT_IDS[33] = 62
+end
+local function kit_dump(st, splits, vals, order)
+  local list = order or KIT_IDS
+  for i, cc in ipairs(list) do
+    st.cc(cc, vals and vals[cc] or 30)
+    for _, s in ipairs(splits) do if i == s then st.tick(0.03) end end
+  end
+  st.tick(0.03)
+end
+local function se_writes(st, from)
+  local n = 0
+  for i = (from or 1), #st.writes do
+    if st.writes[i].fn == "SetProjExtState" then n = n + 1 end
+  end
+  return n
+end
+local function split_case(name, splits, rel, picked)
+  local v_picked
+  test("R2/C: " .. name, function()
+    local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+    b_dump_tick(st); st.run(0.9)                    -- режим инструмент
+    local zero = math.floor(step_for_gain(1))
+    local vals, order
+    if picked then
+      st.cc(FADER[1], zero); st.run(0.1)            -- фейдер 1 подхвачен на zero
+      v_picked = st.tracks[1].D_VOL
+      vals = { [FADER[1]] = zero }
+      order = { FADER[1] }
+      for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] then order[#order + 1] = cc end end
+    end
+    st.note_on(SOLO); st.tick(0.03)
+    local w0 = #st.writes
+    kit_dump(st, splits, vals, order)
+    if rel == "same" then st.note_off(SOLO)
+    else st.tick(0.03); st.note_off(SOLO) end
+    st.run(0.65)
+    local n, starts = bind_stats(st)
+    check(n == 24, name .. ": привязки " .. n .. "/24")
+    check(starts == 1, name .. ": GoStart " .. starts)
+    check(fxwrites(st) == 0, name .. ": писались параметры (" .. fxwrites(st) .. ")")
+    check(se_writes(st, w0) == 0, name .. ": SetProjExtState во время дампа (" .. se_writes(st, w0) .. ")")
+    check(#st.writes == w0, name .. ": журнал вырос на " .. (#st.writes - w0))
+    if picked then check(near(st.tracks[1].D_VOL, v_picked, 1e-6), name .. ": фейдер сдвинулся") end
+    no_errors(st)
+  end)
+end
+split_case("расщепление 1+32", { 1 }, "after")
+split_case("расщепление 2+31", { 2 }, "same")
+split_case("расщепление 2+31, отпускание Solo тиком позже", { 2 }, "after")
+split_case("расщепление 32+1", { 32 }, "after")
+split_case("голова — выбранный фейдер на zero, 1+32", { 1 }, "after", true)
+test("R2/C: расщепление 1+1+31, голова — выбранный фейдер на zero", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)
+  local zero = math.floor(step_for_gain(1))
+  st.cc(FADER[1], zero); st.run(0.1)
+  local vals = { [FADER[1]] = zero }
+  local order = { FADER[1], TOP[1] }
+  for _, cc in ipairs(KIT_IDS) do if cc ~= FADER[1] and cc ~= TOP[1] then order[#order + 1] = cc end end
+  st.note_on(SOLO); st.tick(0.03)
+  local w0 = #st.writes
+  kit_dump(st, { 1, 2 }, vals, order)
+  st.tick(0.03); st.note_off(SOLO)
+  st.run(0.65)
+  local n, starts = bind_stats(st)
+  check(n == 24, "привязки " .. n .. "/24")
+  check(starts == 1, "GoStart " .. starts)
+  check(fxwrites(st) == 0, "писались параметры")
+  check(se_writes(st, w0) == 0, "SetProjExtState во время дампа")
+  check(#st.writes == w0, "журнал вырос на " .. (#st.writes - w0))
+  no_errors(st)
+end)
+
+test("R2/C: Solo + реальный поворот снимает привязку, соседняя цела, ровно одна запись", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st); st.run(0.9)
+  st.note_on(SOLO); st.run(0.06)
+  local w0 = #st.writes
+  st.cc(TOP[1], 45); st.run(0.06)
+  st.cc(TOP[1], 47); st.run(0.06)
+  check(st.projext["MidiMixLua/bind_top1"] == nil, "привязка top1 не снята")
+  check(st.projext["MidiMixLua/bind_top2"] ~= nil, "привязка top2 задета")
+  check(se_writes(st, w0) == 1, "SetProjExtState " .. se_writes(st, w0) .. " раз(а)")
+  no_errors(st)
+  local st2 = setup({ tracks = 4, cfg = "return { send_all_note = nil }", before = function(s) bind24(s, 2) end })
+  b_dump_tick(st2); st2.run(0.9)
+  st2.note_on(SOLO); st2.run(0.06)
+  st2.cc(TOP[1], 45); st2.run(0.2)                  -- одиночное медленное сообщение
+  check(st2.projext["MidiMixLua/bind_top1"] == nil, "медленный поворот не снял привязку")
+  no_errors(st2)
+end)
+
+test("R2/C: panmode по подтверждению; голова дампа с CC 17 режим не меняет", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil, allow_panmode_change = true }" })
+  st.note_on(SOLO); st.run(0.06)
+  st.cc(MID[1], 100); st.run(0.06)
+  st.cc(MID[1], 102); st.run(0.06)
+  check(st.tracks[1].I_PANMODE == 5, "panmode не подтверждён")
+  st.note_off(SOLO); st.run(0.06)
+  local st2 = setup({ tracks = 4, cfg = "return { send_all_note = nil, allow_panmode_change = true }" })
+  st2.note_on(SOLO); st2.tick(0.03)
+  local order = { MID[1] }
+  for _, cc in ipairs(KIT_IDS) do if cc ~= MID[1] then order[#order + 1] = cc end end
+  for i, cc in ipairs(order) do st2.cc(cc, 30); if i == 1 then st2.tick(0.03) end end
+  st2.tick(0.03)
+  st2.note_off(SOLO); st2.run(0.65)
+  check(st2.tracks[1].I_PANMODE == 0, "голова дампа включила panmode")
+  local panw = 0
+  for _, w in ipairs(st2.writes) do if w.k == "I_PANMODE" then panw = panw + 1 end end
+  check(panw == 0, "записи I_PANMODE в журнале (" .. panw .. ")")
+  no_errors(st); no_errors(st2)
+end)
+
+test("R2/C: повтор позиции не пишет; Solo + фейдер применяется в свой тик", function()
+  local st = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  st.cc(BOT[1], 64); st.run(0.06)                   -- подхват панорамы
+  local w0 = #st.writes
+  st.cc(BOT[1], 64); st.run(0.06)                   -- та же позиция
+  check(#st.writes == w0, "повтор позиции писал (" .. (#st.writes - w0) .. ")")
+  local st2 = setup({ tracks = 4, cfg = "return { send_all_note = nil }" })
+  local zero = math.floor(step_for_gain(1))
+  st2.cc(FADER[1], zero); st2.run(0.1)              -- подхват
+  st2.note_on(SOLO); st2.run(0.06)
+  st2.cc(FADER[1], zero + 10); st2.tick()
+  check(st2.tracks[1].D_VOL > 1, "фейдер с Solo не применён в свой тик")
+  no_errors(st); no_errors(st2)
 end)
 
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
