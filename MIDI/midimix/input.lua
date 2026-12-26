@@ -258,9 +258,16 @@ function classify_burst(evs, now)
         for _, e in ipairs(b.buf) do
           if e.t == 0xB0 then S.phys[e.a] = e.b end
         end
-        local notes = {}
-        for _, e in ipairs(b.buf) do if e.t ~= 0xB0 then notes[#notes + 1] = e end end
-        plan.replay = notes
+        -- chronologically exact: notes pressed before the first buffered CC
+        -- run before the fire (so the fire sees the modifier), notes that came
+        -- after a buffered CC run after it (so the fire consumes their usage)
+        local pre, post, seen_cc = {}, {}, false
+        for _, e in ipairs(b.buf) do
+          if e.t == 0xB0 then seen_cc = true
+          elseif seen_cc then post[#post + 1] = e
+          else pre[#pre + 1] = e end
+        end
+        plan.replay, plan.replay_post = pre, post
         plan.fire_at = 0
         b.st = "tail"
         b.buf = {}
@@ -430,9 +437,12 @@ function poll_midi(now)
   end
   local plan = classify_burst(decoded, now)
   if plan.skip then return end             -- ambiguous start: held, nothing applied yet
-  if plan.fire_at == 0 then on_sendall_burst(now) end   -- fire consumes modifier usage before buffered notes run
-  if plan.replay then
+  if plan.replay then                      -- modifier notes pressed before the first buffered CC
     for _, e in ipairs(plan.replay) do midi_apply(e, now) end
+  end
+  if plan.fire_at == 0 then on_sendall_burst(now) end   -- the fire sees the modifier, and consumes its usage
+  if plan.replay_post then                 -- notes that came after a buffered CC: the fire already used the modifier
+    for _, e in ipairs(plan.replay_post) do midi_apply(e, now) end
   end
   for i, e in ipairs(decoded) do
     if plan.fire_at == i then on_sendall_burst(now) end

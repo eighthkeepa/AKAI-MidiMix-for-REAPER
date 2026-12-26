@@ -2636,5 +2636,42 @@ test("I/7: короткое нажатие Bank в тиках без CC внут
   no_errors(st)
 end)
 
+test("I/8: аккорд Solo + Send All: соло снимаются, режим микшер", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil }",
+    before = function(s) s.tracks[10].I_SOLO = 2 end })
+  st.note_on(SOLO)
+  for i = 1, 8 do st.cc(FADER[i], 50) end; st.tick()      -- аккорд в одном тике: hold
+  st.note_off(SOLO); st.tick()                            -- отпускание в тике без CC: после первого CC
+  for i = 1, 8 do st.cc(TOP[i], 30) end; st.tick()        -- chunk 2
+  for i = 1, 8 do st.cc(MID[i], 30) end; st.tick()        -- chunk 3: распознавание
+  for i = 1, 8 do st.cc(BOT[i], 30) end; st.cc(62, 100); st.tick()  -- chunk 4: хвост
+  st.run(0.5)
+  for i = 1, 8 do check((st.tracks[i].I_SOLO or 0) == 0, "полоса T" .. i .. " в соло") end
+  check((st.tracks[10].I_SOLO or 0) == 0, "чужое соло T10 не снято")
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "режим не микшер: Mute не глушит трек")
+  no_errors(st)
+end)
+
+test("I/9: аккорд Rec + Send All: посыл выбран, rec не взведён", function()
+  local st = setup({ tracks = 12, cfg = "return { send_all_note = nil, track_sends = true }", before = function(s)
+    s.add_send(s.tracks[2], s.tracks[9], 1); s.add_send(s.tracks[2], s.tracks[10], 1)
+  end })
+  st.note_on(REC[2])
+  for i = 1, 8 do st.cc(FADER[i], 50) end; st.tick()      -- аккорд в одном тике: hold
+  for i = 1, 8 do st.cc(TOP[i], 30) end; st.tick()        -- chunk 2
+  for i = 1, 8 do st.cc(MID[i], 30) end; st.tick()        -- chunk 3: распознавание
+  for i = 1, 8 do st.cc(BOT[i], 30) end; st.cc(62, 100); st.tick()  -- chunk 4: хвост
+  st.note_off(REC[2]); st.run(0.1)
+  check(st.tracks[2].I_RECARM == 0, "Rec взвёл трек")
+  local zero = math.floor(step_for_gain(1))
+  st.cc(TOP[2], zero); st.run(0.1); st.cc(TOP[2], zero - 30); st.run(0.1)
+  check(st.tracks[2].sends[2].D_VOL < 1, "второй посыл T2 не выбран")
+  check(st.tracks[2].sends[1].D_VOL == 1, "первый посыл T2 тронут")
+  press(st, MUTE[1])
+  check(st.tracks[1].B_MUTE == 1, "режим не микшер: Mute не глушит трек")
+  no_errors(st)
+end)
+
 print(string.format("\nИтого: %d проверок прошло, %d провалено", passes, fails))
 return fails
